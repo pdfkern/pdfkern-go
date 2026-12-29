@@ -87,13 +87,15 @@ type Document struct {
 	fonts    map[string]*font
 	allFonts []*font // also those that another font replaced
 	fallback []string
-	tfpdf    bool
-	alias    string
-	images   map[string]*ImageInfo
-	pictures map[[32]byte]*picture
-	imports  map[importKey]*Template
-	sources  map[string]*Source
-	ids      map[any]int // the numbers of the resources
+	// fallbackOf is the fallback of single families, by the key of the family without a style.
+	fallbackOf map[string][]string
+	tfpdf      bool
+	alias      string
+	images     map[string]*ImageInfo
+	pictures   map[[32]byte]*picture
+	imports    map[importKey]*Template
+	sources    map[string]*Source
+	ids        map[any]int // the numbers of the resources
 
 	links      []linkTarget
 	bookmarks  []bookmark

@@ -90,7 +90,7 @@ func (d *Document) show(x, y float64, txt string, gap float64) {
 	}
 	for i, part := range d.splitAlias(txt) {
 		if i > 0 { // Output puts the number of pages here
-			f := d.font
+			f := d.char('0').font // a fallback when the current font has no digits
 			for _, digit := range d.chars("0123456789") {
 				if digit.font == f && f.ttf != nil && digit.code != 0 {
 					f.used[digit.code] = digit.r

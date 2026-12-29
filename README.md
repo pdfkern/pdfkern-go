@@ -37,7 +37,7 @@ pdf.SetProtection(gopdf.Protection{OwnerPassword: secret, Permissions: gopdf.Per
 | | |
 | --- | --- |
 | Text | `Text`, `Cell`, `MultiCell`, `Write`, justified text, underline, strike out, the number of pages |
-| Fonts | TrueType, with only the used glyphs in the file; the 14 standard fonts; fallback fonts |
+| Fonts | TrueType, with only the used glyphs in the file; the 14 standard fonts; fallback fonts, also for one family |
 | Images | PNG, JPEG and GIF, with transparency; equal images are stored once |
 | Drawing | lines, rectangles, circles, polygons, curves, clipping, rotation, scaling, transparency |
 | Pages | headers, footers, automatic page breaks, links, bookmarks |

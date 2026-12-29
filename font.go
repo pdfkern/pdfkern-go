@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 )
 
@@ -96,6 +97,16 @@ func (d *Document) addFont(key string, f *font) {
 // A family is used in the current style, or else in its regular one.
 func (d *Document) SetFallbackFonts(families ...string) { d.fallback = families }
 
+// SetFamilyFallbackFonts is SetFallbackFonts for the text of one family, which then does not use the list of
+// SetFallbackFonts. With it a bold font that is a family of its own gets bold letters. No families gives the list of
+// SetFallbackFonts back.
+func (d *Document) SetFamilyFallbackFonts(family string, families ...string) {
+	if d.fallbackOf == nil {
+		d.fallbackOf = map[string][]string{}
+	}
+	d.fallbackOf[fontKey(family, "")] = families
+}
+
 // SetFont selects a font. The style joins "B" (bold), "I" (italic), "U" (underline) and "S" (strike out).
 // An empty family keeps the current one, and so does a size of 0. The size is in points.
 //
@@ -155,19 +166,27 @@ type char struct {
 
 // char finds the glyph of r in the current font or in a fallback font.
 func (d *Document) char(r rune) char {
-	if c, ok := d.font.char(r); ok {
-		return c
+	own, found := d.font.char(r)
+	if found && !own.blank() {
+		return own
 	}
-	for _, family := range d.fallback {
+	fallback := d.fallback
+	if own := d.fallbackOf[fontKey(d.family, "")]; len(own) > 0 {
+		fallback = own
+	}
+	for _, family := range fallback {
 		f := d.fonts[fontKey(family, d.style)]
 		if f == nil {
 			f = d.fonts[fontKey(family, "")]
 		}
 		if f != nil {
-			if c, ok := f.char(r); ok {
+			if c, ok := f.char(r); ok && !c.blank() {
 				return c
 			}
 		}
+	}
+	if found {
+		return own
 	}
 	c := char{r: r, font: d.font} // glyph 0 is the box of a missing character
 	if d.font.ttf != nil {
@@ -179,6 +198,14 @@ func (d *Document) char(r rune) char {
 		c.count = c.width
 	}
 	return c
+}
+
+// blank reports a character that should be visible but has no outline: some fonts have empty glyphs for the letters that
+// they do not draw.
+// shortcut: a composite glyph of empty parts is not found, look at its parts when a real font has one.
+func (c char) blank() bool {
+	return c.font.ttf != nil && unicode.In(c.r, unicode.L, unicode.N, unicode.P, unicode.S) &&
+		c.font.ttf.outline(c.code).i16(0) == 0
 }
 
 func (f *font) char(r rune) (char, bool) {

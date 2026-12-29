@@ -443,6 +443,61 @@ func TestFallbackFont(t *testing.T) {
 	}
 }
 
+func TestFallbackOfOneFamily(t *testing.T) {
+	d := newTest(t)
+	d.SetTFPDFCompat(true) // a letter that no font has gets no width
+	d.AddPage()
+	has := func(family string, want bool) {
+		t.Helper()
+		d.SetFont(family, "B", 12)
+		if got := d.GetStringWidth("П") > 0; got != want {
+			t.Errorf("%s draws the letter: %v, want %v", family, got, want)
+		}
+	}
+	d.SetFamilyFallbackFonts("Arial", "dejavu")
+	has("Helvetica", true) // Arial is another name of it
+	has("Times", false)
+	d.SetFallbackFonts("dejavu")
+	d.SetFamilyFallbackFonts("Times", "Courier") // instead of the list of the document
+	has("Times", false)
+	d.SetFamilyFallbackFonts("Times")
+	has("Times", true)
+}
+
+// Some fonts have an empty glyph for a letter that they do not draw.
+func TestAnEmptyGlyphUsesTheFallback(t *testing.T) {
+	font, err := os.ReadFile("testdata/DejaVuSans.ttf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ttf, err := parseTrueType(font)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(ttf.outline(ttf.glyph('ž')), "\x00\x00") // the number of contours
+	d := newTest(t)
+	d.AddUTF8FontFromBytes("holes", "", font)
+	d.SetFont("holes", "", 12)
+	own := d.char('a').font
+	if d.char('ž').font != own {
+		t.Error("without a fallback the letter leaves its font")
+	}
+	d.SetFallbackFonts("dejavu")
+	if d.char('ž').font == own || d.char('a').font != own || d.char(' ').font != own {
+		t.Error("only the empty letter takes the fallback")
+	}
+
+	for _, digit := range "0123456789" {
+		copy(ttf.outline(ttf.glyph(digit)), "\x00\x00")
+	}
+	d.AliasNbPages("{nb}")
+	d.AddPage()
+	d.Text(10, 10, "Page 1 of {nb}")
+	if text := tool(t, output(t, d), "pdftotext"); !strings.Contains(text, "Page 1 of 1") {
+		t.Errorf("the text is %q", text)
+	}
+}
+
 func TestADamagedFontIsNoPanic(t *testing.T) {
 	font, err := os.ReadFile("testdata/DejaVuSans.ttf")
 	if err != nil {
