@@ -1,0 +1,406 @@
+package gopdf
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// chars is txt as it is drawn. Control characters are left out.
+func (d *Document) chars(txt string) []char {
+	list := make([]char, 0, len(txt))
+	for _, r := range txt {
+		if r >= ' ' && r != 0x7F || r == '\t' {
+			list = append(list, d.char(r))
+		}
+	}
+	return list
+}
+
+func widthOf(list []char) (sum int) {
+	for _, c := range list {
+		sum += c.count
+	}
+	return sum
+}
+
+// units is a width in 1/1000 of the font size in the unit of the document.
+func (d *Document) units(width int) float64 { return float64(width) * d.fontSize / 1000 / d.k }
+
+// hasFont reports that a text can be drawn or measured.
+func (d *Document) hasFont() bool {
+	if d.err == nil && d.font == nil {
+		d.SetErrorf("gopdf: there is no font, call SetFont first")
+	}
+	return d.err == nil
+}
+
+// GetStringWidth is the width of txt in the current font.
+func (d *Document) GetStringWidth(txt string) float64 {
+	if !d.hasFont() {
+		return 0
+	}
+	return d.units(widthOf(d.chars(txt)))
+}
+
+// AliasNbPages sets a text, "{nb}" when empty, that becomes the number of pages of the whole document. Call it before
+// the text is drawn.
+func (d *Document) AliasNbPages(alias string) {
+	if alias == "" {
+		alias = "{nb}"
+	}
+	d.alias = alias
+}
+
+// show draws txt with its baseline starting at (x, y). gap is added after every space, in 1/1000 of the font size.
+func (d *Document) show(x, y float64, txt string, gap float64) {
+	color := d.text != d.fill
+	if color {
+		d.putf("q ")
+		d.putColor(d.text, "rg")
+	}
+	d.putf("BT %n %n Td", x*d.k, (d.h-y)*d.k)
+	total := 0.0
+	run := func(list []char) {
+		for len(list) > 0 {
+			f, n := list[0].font, 0
+			for n < len(list) && list[n].font == f {
+				n++
+			}
+			d.putf(" /%s %n Tf [<", d.resource(f), d.fontSize)
+			for _, c := range list[:n] {
+				total += float64(c.width)
+				if f.ttf == nil {
+					d.page.content = fmt.Appendf(d.page.content, "%02X", c.code)
+				} else {
+					d.page.content = fmt.Appendf(d.page.content, "%04X", c.code)
+					if _, ok := f.used[c.code]; !ok && c.code != 0 {
+						f.used[c.code] = c.r
+					}
+				}
+				if c.r == ' ' && gap != 0 {
+					total += gap
+					d.putf("> %n <", -gap)
+				}
+			}
+			d.putf(">] TJ")
+			list = list[n:]
+		}
+	}
+	for i, part := range d.splitAlias(txt) {
+		if i > 0 { // Output puts the number of pages here
+			f := d.font
+			for _, digit := range d.chars("0123456789") {
+				if digit.font == f && f.ttf != nil && digit.code != 0 {
+					f.used[digit.code] = digit.r
+				}
+			}
+			d.putf(" /%s %n Tf %s", d.resource(f), d.fontSize, aliasMark(f))
+			total += float64(widthOf(d.chars(d.alias)))
+		}
+		run(d.chars(part))
+	}
+	d.putf(" ET\n")
+	thick, under := 50, -100
+	if d.font.ttf != nil {
+		thick, under = d.font.ttf.underSize, d.font.ttf.underAt
+	}
+	line := func(at int) {
+		size := d.fontSize / 1000
+		d.putf("%n %n %n %n re f\n", x*d.k, (d.h-y)*d.k+float64(at)*size, total*size, -float64(thick)*size)
+	}
+	if strings.Contains(d.style, "U") {
+		line(under)
+	}
+	if strings.Contains(d.style, "S") {
+		line(300)
+	}
+	if color {
+		d.putf("Q\n")
+	}
+}
+
+func (d *Document) splitAlias(txt string) []string {
+	if d.alias == "" {
+		return []string{txt}
+	}
+	return strings.Split(txt, d.alias)
+}
+
+// aliasMark holds the place of the number of pages in the content of a page. A page has no zero bytes else.
+func aliasMark(f *font) string { return fmt.Sprintf("\x00%d\x00", f.id) }
+
+// digits is the number n as the font draws it.
+func (f *font) digits(n int) string {
+	var b strings.Builder
+	b.WriteString("<")
+	for _, r := range fmt.Sprint(n) {
+		c, _ := f.char(r)
+		if f.ttf == nil {
+			fmt.Fprintf(&b, "%02X", c.code)
+		} else {
+			fmt.Fprintf(&b, "%04X", c.code)
+		}
+	}
+	return b.String() + "> Tj"
+}
+
+// Text draws txt with its baseline starting at (x, y). It does not move the position.
+func (d *Document) Text(x, y float64, txt string) {
+	if d.onPage("a text") && d.hasFont() {
+		d.show(x, y, txt, 0)
+	}
+}
+
+// Cell is CellFormat with only a size and a text.
+func (d *Document) Cell(w, h float64, txt string) { d.CellFormat(w, h, txt, "", 0, "", false, 0, "") }
+
+// CellFormat draws a cell with a line of text at the current position. A cell that does not fit goes on a new page.
+//
+// A width of 0 goes to the right margin. The border is "", "1" for all sides, or some of "L", "T", "R" and "B". ln is
+// where the position goes: 0 to the right of the cell, 1 to the start of the next line, 2 below the cell. align joins
+// "L", "C", "R" or "J" (the spaces fill the width) with "T", "M", "B" or "A" (baseline). link is a number of AddLink or
+// 0, and linkStr a web address or empty.
+func (d *Document) CellFormat(w, h float64, txt, border string, ln int, align string, fill bool, link int, linkStr string) {
+	if !d.onPage("a cell") {
+		return
+	}
+	d.breakPage(h)
+	if d.err != nil {
+		return
+	}
+	if w == 0 {
+		w = d.w - d.right - d.x
+	}
+	border = strings.ToUpper(border)
+	if h > 0 && (fill || border == "1") {
+		style := "D"
+		if fill && border == "1" {
+			style = "FD"
+		} else if fill {
+			style = "F"
+		}
+		d.Rect(d.x, d.y, w, h, style)
+	}
+	if border != "1" {
+		for _, side := range border {
+			switch side {
+			case 'L':
+				d.Line(d.x, d.y, d.x, d.y+h)
+			case 'T':
+				d.Line(d.x, d.y, d.x+w, d.y)
+			case 'R':
+				d.Line(d.x+w, d.y, d.x+w, d.y+h)
+			case 'B':
+				d.Line(d.x, d.y+h, d.x+w, d.y+h)
+			}
+		}
+	}
+	if txt != "" && d.hasFont() {
+		d.cellText(w, h, txt, strings.ToUpper(align), link, linkStr)
+	}
+	d.lastHeight = h
+	switch ln {
+	case 0:
+		d.x += w
+	case 1:
+		d.x, d.y = d.left, d.y+h
+	default:
+		d.y += h
+	}
+}
+
+func (d *Document) cellText(w, h float64, txt, align string, link int, linkStr string) {
+	size := d.fontSize / d.k
+	width := d.GetStringWidth(txt)
+	dx, dy, gap := d.cellMargin, 0.0, 0.0
+	switch {
+	case strings.Contains(align, "R"):
+		dx = w - d.cellMargin - width
+	case strings.Contains(align, "C"):
+		dx = (w - width) / 2
+	case strings.Contains(align, "J"):
+		spaces := 0
+		for _, c := range d.chars(txt) {
+			if c.r == ' ' {
+				spaces++
+			}
+		}
+		if spaces > 0 {
+			gap = (w - 2*d.cellMargin - width) / size * 1000 / float64(spaces)
+			width = w - 2*d.cellMargin
+		}
+	}
+	switch {
+	case strings.Contains(align, "T"):
+		dy = (size - h) / 2
+	case strings.Contains(align, "B"):
+		dy = (h - size) / 2
+	case strings.Contains(align, "A"):
+		descent := -0.19 * size
+		if t := d.font.ttf; t != nil && t.ascent > t.descent {
+			descent = float64(t.descent) * size / float64(t.ascent-t.descent)
+		}
+		dy = (h-size)/2 - descent
+	}
+	d.show(d.x+dx, d.y+dy+0.5*h+0.3*size, txt, gap)
+	if link > 0 || linkStr != "" {
+		d.addLink(d.x+dx, d.y+dy+0.5*h-0.5*size, width, size, link, linkStr)
+	}
+}
+
+// line is a part of a text that fits in a width.
+type line struct {
+	text string
+	full bool // the text goes on, and the line broke between words: it may be justified
+}
+
+// Characters that do not start or do not end a line of Chinese or Japanese.
+const (
+	notFirst = "、。，．：；？！）］｝〉》」』】〕’”ー々…,.:;?!)]}"
+	notLast  = "（［｛〈《「『【〔‘“([{"
+)
+
+func isCJK(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) || r >= 0x3000 && r <= 0x303F || r >= 0xFF00 && r <= 0xFFEF
+}
+
+// breaks reports that a line may end between a and b.
+func (d *Document) breaks(a, b rune) bool {
+	return !d.tfpdf && (isCJK(a) || isCJK(b)) && a != ' ' && b != ' ' && !strings.ContainsRune(notFirst, b) && !strings.ContainsRune(notLast, a)
+}
+
+// lines breaks txt. first is the width of the first line and rest that of the others. A first line that has no room for
+// its first word is empty when the word fits better in the next one.
+func (d *Document) lines(txt string, first, rest float64) []line {
+	txt = strings.ReplaceAll(txt, "\r", "")
+	room := func(w float64) float64 { return w*d.k*1000/d.fontSize + 1e-6 }
+	var out []line
+	for _, part := range strings.Split(txt, "\n") {
+		start, end, next, width := 0, -1, 0, 0 // the line, its last possible end, where the next one starts
+		var before rune
+		for i := 0; i < len(part); {
+			r, size := utf8.DecodeRuneInString(part[i:])
+			limit := room(rest)
+			if len(out) == 0 {
+				limit = room(first)
+			}
+			if r == ' ' {
+				end, next = i, i+1
+			} else if i > start && d.breaks(before, r) {
+				end, next = i, i
+			}
+			if r >= ' ' || r == '\t' {
+				width += d.char(r).count
+			}
+			before = r
+			if float64(width) <= limit {
+				i += size
+				continue
+			}
+			switch {
+			case end >= 0:
+				out = append(out, line{part[start:end], true})
+				i = next
+			case len(out) == 0 && first < rest:
+				out = append(out, line{})
+				i = start
+			default: // one long word
+				if i == start {
+					i += size
+				}
+				out = append(out, line{part[start:i], false})
+			}
+			start, end, width, before = i, -1, 0, 0
+		}
+		out = append(out, line{part[start:], false})
+	}
+	return out
+}
+
+// SplitText breaks txt in lines as MultiCell does in a cell of the width w.
+func (d *Document) SplitText(txt string, w float64) []string {
+	if !d.hasFont() {
+		return nil
+	}
+	var out []string
+	for _, l := range d.lines(strings.TrimRight(txt, "\r\n"), w-2*d.cellMargin, w-2*d.cellMargin) {
+		out = append(out, l.text)
+	}
+	return out
+}
+
+// MultiCell draws a text that is broken in lines of the height h. Then the position is below it, at the left margin.
+//
+// A width of 0 goes to the right margin. align is "L", "C", "R" or "J"; empty is "J". See CellFormat for border and
+// fill.
+func (d *Document) MultiCell(w, h float64, txt, border, align string, fill bool) {
+	if !d.onPage("a text") || !d.hasFont() {
+		return
+	}
+	if w == 0 {
+		w = d.w - d.right - d.x
+	}
+	border = strings.ToUpper(border)
+	if border == "1" {
+		border = "LTRB"
+	}
+	sides := strings.NewReplacer("T", "", "B", "").Replace(border)
+	if align = strings.ToUpper(align); align == "" {
+		align = "J"
+	}
+	room := w - 2*d.cellMargin
+	lines := d.lines(strings.TrimRight(txt, "\r\n"), room, room)
+	for i, l := range lines {
+		b, a := sides, align
+		if i == 0 && strings.Contains(border, "T") {
+			b += "T"
+		}
+		if i == len(lines)-1 && strings.Contains(border, "B") {
+			b += "B"
+		}
+		if !l.full {
+			a = strings.Replace(a, "J", "L", 1)
+		}
+		d.CellFormat(w, h, l.text, b, 2, a, fill, 0, "")
+	}
+	d.x = d.left
+}
+
+// Write draws a text from the current position on. At the right margin it goes on at the left margin of the next line,
+// h below. Then the position is at the end of the text.
+func (d *Document) Write(h float64, txt string) { d.write(h, txt, 0, "") }
+
+// WriteLinkString is Write with a link to a web address.
+func (d *Document) WriteLinkString(h float64, txt, target string) { d.write(h, txt, 0, target) }
+
+// WriteLinkID is Write with a link of AddLink.
+func (d *Document) WriteLinkID(h float64, txt string, link int) { d.write(h, txt, link, "") }
+
+func (d *Document) write(h float64, txt string, link int, linkStr string) {
+	if !d.onPage("a text") || !d.hasFont() || txt == "" {
+		return
+	}
+	end := d.w - d.right - 2*d.cellMargin
+	lines := d.lines(txt, end-d.x, end-d.left)
+	for i, l := range lines {
+		last := i == len(lines)-1
+		if last && l.text == "" {
+			break
+		}
+		width, ln := d.GetStringWidth(l.text), 0
+		if !last {
+			ln = 1
+		}
+		d.CellFormat(max(width, 1e-9), h, l.text, "", ln, "", false, link, linkStr)
+	}
+}
+
+// Ln starts a new line, h below. A negative h takes the height of the last cell.
+func (d *Document) Ln(h float64) {
+	if h < 0 {
+		h = d.lastHeight
+	}
+	d.x, d.y = d.left, d.y+h
+}

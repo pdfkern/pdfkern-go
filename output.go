@@ -1,0 +1,310 @@
+package gopdf
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"time"
+)
+
+// writer writes the objects of a file.
+type writer struct {
+	out     *bufio.Writer
+	at      int64
+	offsets []int64 // of the object with the number of the index plus 1
+	seal    *sealer
+	plain   bool
+	done    map[any]ref // the fonts, images, ... and objects of a Source that have a number
+	todo    []copyJob
+	err     error
+}
+
+type copyKey struct {
+	source *Source
+	n      int
+}
+
+type copyJob struct {
+	copyKey
+	to ref
+}
+
+func (w *writer) write(b []byte) {
+	n, err := w.out.Write(b)
+	w.at += int64(n)
+	if w.err == nil {
+		w.err = err
+	}
+}
+
+// alloc is the number of an object that put writes later.
+func (w *writer) alloc() ref {
+	w.offsets = append(w.offsets, 0)
+	return ref(len(w.offsets))
+}
+
+func (w *writer) put(r ref, v any) {
+	w.offsets[r-1] = w.at
+	var seal func([]byte) []byte
+	if w.seal != nil {
+		seal = func(b []byte) []byte { return w.seal.seal(int(r), b) }
+	}
+	b := fmt.Appendf(nil, "%d 0 obj\n", r)
+	if s, ok := v.(stream); ok {
+		if seal != nil {
+			s.data = seal(s.data)
+		}
+		s.dict["Length"] = len(s.data)
+		w.write(append(appendValue(b, s.dict, seal), "\nstream\n"...))
+		w.write(s.data)
+		b = []byte("\nendstream")
+	} else {
+		b = appendValue(b, v, seal)
+	}
+	w.write(append(b, "\nendobj\n"...))
+}
+
+func (w *writer) add(v any) ref {
+	r := w.alloc()
+	w.put(r, v)
+	return r
+}
+
+// addPacked adds a stream that is packed as d says.
+func (w *writer) addPacked(d dict, data []byte) ref { return w.add(stream{d, data}) }
+
+// addStream packs data and adds it.
+func (w *writer) addStream(d dict, data []byte) ref {
+	if !w.plain {
+		d["Filter"] = name("FlateDecode")
+		data = pack(data)
+	}
+	return w.addPacked(d, data)
+}
+
+// copy is a value of a Source for this file. The objects that it refers to are written by copyRest.
+func (w *writer) copy(s *Source, v any) any {
+	switch v := v.(type) {
+	case srcRef:
+		key := copyKey{s, v.n}
+		r, ok := w.done[key]
+		if !ok {
+			r = w.alloc()
+			w.done[key] = r
+			w.todo = append(w.todo, copyJob{key, r})
+		}
+		return r
+	case dict:
+		out := make(dict, len(v))
+		for _, k := range slices.Sorted(maps.Keys(v)) { // the order gives the numbers of the objects
+			out[k] = w.copy(s, v[k])
+		}
+		return out
+	case array:
+		out := make(array, len(v))
+		for i, item := range v {
+			out[i] = w.copy(s, item)
+		}
+		return out
+	case float64:
+		return exact(v)
+	}
+	return v
+}
+
+func (w *writer) copyRest() error {
+	for len(w.todo) > 0 && w.err == nil {
+		job := w.todo[len(w.todo)-1]
+		w.todo = w.todo[:len(w.todo)-1]
+		v, err := job.source.object(job.n)
+		if err != nil {
+			return fmt.Errorf("object %d of the imported file: %w", job.n, err)
+		}
+		switch o := v.(type) {
+		case dict:
+			if t := o["Type"]; t == name("Page") || t == name("Pages") || t == name("Catalog") {
+				v = nil // a way back to the whole file
+			}
+		case stream:
+			d := w.copy(job.source, o.dict).(dict)
+			w.put(job.to, stream{d, o.data})
+			continue
+		}
+		w.put(job.to, w.copy(job.source, v))
+	}
+	return nil
+}
+
+// resource writes a font, an image, ... once.
+func (w *writer) resource(v any) (ref, error) {
+	if r, ok := w.done[v]; ok {
+		return r, nil
+	}
+	var r ref
+	var err error
+	switch v := v.(type) {
+	case *font:
+		r = v.write(w)
+	case *picture:
+		r = v.write(w)
+	case *Template:
+		if r, err = v.write(w); err != nil {
+			return 0, fmt.Errorf("gopdf: import a page: %w", err)
+		}
+	case alphaState:
+		r = w.add(dict{"Type": name("ExtGState"), "ca": v.value, "CA": v.value, "BM": name(v.blend)})
+	}
+	w.done[v] = r
+	return r, nil
+}
+
+// Close draws the last footer. Output calls it.
+func (d *Document) Close() {
+	if d.closed || d.err != nil {
+		return
+	}
+	if len(d.pages) == 0 {
+		d.AddPage()
+	}
+	d.endPage()
+	d.closed = true
+}
+
+// OutputFileAndClose writes the document to a file.
+func (d *Document) OutputFileAndClose(path string) error {
+	if d.Close(); d.err != nil {
+		return d.err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("gopdf: %w", err)
+	}
+	return errors.Join(d.Output(f), f.Close())
+}
+
+// Output writes the document and returns its first error. No page can be added afterwards.
+func (d *Document) Output(out io.Writer) error {
+	if d.Close(); d.err != nil {
+		return d.err
+	}
+	w := &writer{out: bufio.NewWriterSize(out, 64<<10), plain: d.plain, done: map[any]ref{}}
+	info := dict{"CreationDate": str(pdfDate(d.created))}
+	for k, v := range d.info {
+		info[k] = v
+	}
+	sum := sha256.New()
+	sum.Write(appendValue(nil, info, nil))
+	for _, p := range d.pages {
+		sum.Write(p.content)
+	}
+	id := str(sum.Sum(nil)[:16])
+	version := "1.7"
+	if d.protection != nil {
+		w.seal = newSealer(*d.protection, id)
+		if !w.seal.rc4 {
+			version = "2.0"
+		}
+	}
+	w.write([]byte("%PDF-" + version + "\n%\xE2\xE3\xCF\xD3\n"))
+	root, err := d.writePages(w)
+	if err == nil {
+		err = w.copyRest()
+	}
+	if err != nil {
+		d.SetError(err)
+		return err
+	}
+	trailer := dict{"Root": root, "Info": w.add(info), "ID": array{id, id}}
+	if w.seal != nil {
+		seal := w.seal
+		w.seal = nil // the dictionary itself is not encrypted
+		trailer["Encrypt"] = w.add(seal.dict)
+	}
+	trailer["Size"] = len(w.offsets) + 1
+	start := w.at
+	b := fmt.Appendf(nil, "xref\n0 %d\n0000000000 65535 f \n", len(w.offsets)+1)
+	for _, at := range w.offsets {
+		b = fmt.Appendf(b, "%010d 00000 n \n", at)
+	}
+	b = appendValue(append(b, "trailer\n"...), trailer, nil)
+	w.write(fmt.Appendf(b, "\nstartxref\n%d\n%%%%EOF\n", start))
+	if err := errors.Join(w.err, w.out.Flush()); err != nil {
+		return fmt.Errorf("gopdf: write the document: %w", err)
+	}
+	return nil
+}
+
+func pdfDate(t time.Time) string {
+	return "D:" + t.UTC().Format("20060102150405") + "Z"
+}
+
+// writePages writes the pages and all that they use, and returns the catalog.
+func (d *Document) writePages(w *writer) (ref, error) {
+	parent := w.alloc()
+	pages := make([]ref, len(d.pages))
+	kids := make(array, len(d.pages))
+	for i := range pages {
+		pages[i] = w.alloc()
+		kids[i] = pages[i]
+	}
+	for i, p := range d.pages {
+		content := p.content
+		if d.alias != "" {
+			for _, f := range d.allFonts {
+				content = bytes.ReplaceAll(content, []byte(aliasMark(f)), []byte(f.digits(len(pages))))
+			}
+		}
+		resources := dict{}
+		for _, id := range slices.Sorted(maps.Keys(p.resources)) {
+			r, err := w.resource(p.resources[id])
+			if err != nil {
+				return 0, err
+			}
+			kind := map[byte]name{'F': "Font", 'X': "XObject", 'G': "ExtGState"}[id[0]]
+			if resources[kind] == nil {
+				resources[kind] = dict{}
+			}
+			resources[kind].(dict)[name(id)] = r
+		}
+		o := dict{"Type": name("Page"), "Parent": parent, "MediaBox": array{0, 0, p.w, p.h}, "Resources": resources,
+			"Contents": w.addStream(dict{}, content)}
+		if links := d.writeLinks(p, pages); links != nil {
+			o["Annots"] = links
+		}
+		w.put(pages[i], o)
+	}
+	if d.err != nil {
+		return 0, d.err
+	}
+	w.put(parent, dict{"Type": name("Pages"), "Kids": kids, "Count": len(pages)})
+	catalog := dict{"Type": name("Catalog"), "Pages": parent}
+	if len(d.bookmarks) > 0 {
+		catalog["Outlines"], catalog["PageMode"] = d.writeBookmarks(w, pages), name("UseOutlines")
+	}
+	return w.add(catalog), nil
+}
+
+func (d *Document) writeLinks(p *page, pages []ref) array {
+	var list array
+	for _, l := range p.links {
+		a := dict{"Type": name("Annot"), "Subtype": name("Link"), "Rect": l.box, "Border": array{0, 0, 0}, "F": 4}
+		if l.url != "" {
+			a["A"] = dict{"S": name("URI"), "URI": str(l.url)}
+		} else {
+			t := d.links[l.target-1]
+			if t.page < 1 || t.page > len(pages) {
+				d.SetErrorf("gopdf: the link %d goes to page %d, which does not exist", l.target, t.page)
+				return nil
+			}
+			a["Dest"] = t.destination(pages)
+		}
+		list = append(list, a)
+	}
+	return list
+}

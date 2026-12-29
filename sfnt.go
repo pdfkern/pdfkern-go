@@ -1,0 +1,338 @@
+package gopdf
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+)
+
+// table is a table of a font file. A read outside of it gives 0, so that a damaged font cannot stop the program.
+type table []byte
+
+func (t table) u16(at int) int {
+	if at < 0 || at+2 > len(t) {
+		return 0
+	}
+	return int(binary.BigEndian.Uint16(t[at:]))
+}
+
+func (t table) i16(at int) int { return int(int16(t.u16(at))) }
+
+func (t table) u32(at int) int { return t.u16(at)<<16 | t.u16(at+2) }
+
+// part is t[from:to], or nothing when that is outside the table.
+func (t table) part(from, to int) table {
+	if from < 0 || to < from || to > len(t) {
+		return nil
+	}
+	return t[from:to]
+}
+
+// trueType is a parsed TrueType font.
+type trueType struct {
+	tables    map[string]table
+	chars     table // the subtable of cmap that is used
+	wide      bool  // chars has format 12, else format 4
+	unitsPer  int
+	glyphs    int
+	metrics   int // the number of entries of hmtx that have a width
+	longLoca  bool
+	ascent    int // in 1/1000 of the size, as are the next ones
+	descent   int
+	capHeight int
+	box       [4]int
+	angle     float64
+	fixed     bool
+	bold      bool
+	underAt   int
+	underSize int
+	psName    string
+}
+
+func parseTrueType(data []byte) (*trueType, error) {
+	file := table(data)
+	base := 0
+	if string(file.part(0, 4)) == "ttcf" { // a collection: take its first font
+		base = file.u32(12)
+	}
+	switch string(file.part(base, base+4)) {
+	case "\x00\x01\x00\x00", "true":
+	case "OTTO":
+		return nil, errors.New("OpenType fonts with PostScript outlines (CFF) are not supported, use a TrueType font")
+	default:
+		return nil, errors.New("not a TrueType font")
+	}
+	f := &trueType{tables: map[string]table{}}
+	for i := range file.u16(base + 4) {
+		entry := base + 12 + 16*i
+		at, size := file.u32(entry+8), file.u32(entry+12)
+		f.tables[string(file.part(entry, entry+4))] = file.part(at, at+size)
+	}
+	for _, tag := range []string{"cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp"} {
+		if len(f.tables[tag]) == 0 {
+			return nil, fmt.Errorf("the font has no table %s", tag)
+		}
+	}
+	if f.tables["OS/2"].u16(8)&0xF == 2 {
+		return nil, errors.New("the font does not allow to embed it in a document")
+	}
+	head, hhea := f.tables["head"], f.tables["hhea"]
+	f.unitsPer = head.u16(18)
+	f.glyphs, f.metrics = f.tables["maxp"].u16(4), hhea.u16(34)
+	f.longLoca = head.u16(50) == 1
+	entry := 2
+	if f.longLoca {
+		entry = 4
+	}
+	if len(head) < 54 || f.unitsPer == 0 || f.glyphs == 0 || f.metrics == 0 || f.metrics > f.glyphs ||
+		len(f.tables["hmtx"]) < 4*f.metrics || len(f.tables["loca"]) < entry*(f.glyphs+1) {
+		return nil, errors.New("the font is damaged")
+	}
+	for g, end := 0, 0; g <= f.glyphs; g++ { // else a small font could repeat a large outline
+		start := end
+		if end = 2 * f.tables["loca"].u16(2*g); f.longLoca {
+			end = f.tables["loca"].u32(4 * g)
+		}
+		if end < start {
+			return nil, errors.New("the font is damaged")
+		}
+	}
+	for i := range f.box {
+		f.box[i] = f.scale(head.i16(36 + 2*i))
+	}
+	f.ascent, f.descent = f.scale(hhea.i16(4)), f.scale(hhea.i16(6))
+	f.bold = head.u16(44)&1 != 0
+	f.capHeight = f.ascent
+	if os2 := f.tables["OS/2"]; os2.u16(0) >= 2 && os2.i16(88) > 0 {
+		f.capHeight = f.scale(os2.i16(88))
+	}
+	post := f.tables["post"]
+	f.angle = float64(int32(uint32(post.u32(4)))) / 65536
+	f.fixed = post.u32(12) != 0
+	f.underAt, f.underSize = f.scale(post.i16(8)), f.scale(post.i16(10))
+	if f.underSize <= 0 {
+		f.underAt, f.underSize = -100, 50
+	}
+	f.psName = f.readName()
+	return f, f.findChars()
+}
+
+// scale is v in 1/1000 of the font size.
+func (f *trueType) scale(v int) int { return int(math.Round(float64(v) * 1000 / float64(f.unitsPer))) }
+
+// findChars picks the Unicode table of the font, the one with all planes when there is one.
+func (f *trueType) findChars() error {
+	cmap := f.tables["cmap"]
+	for i := range cmap.u16(2) {
+		platform, encoding, at := cmap.u16(4+8*i), cmap.u16(6+8*i), cmap.u32(8+8*i)
+		if platform != 0 && (platform != 3 || encoding != 1 && encoding != 10) || platform == 0 && encoding == 5 {
+			continue
+		}
+		switch cmap.u16(at) {
+		case 12:
+			f.chars, f.wide = cmap.part(at, len(cmap)), true
+			return nil
+		case 4:
+			f.chars = cmap.part(at, len(cmap))
+		}
+	}
+	if f.chars == nil {
+		return errors.New("the font has no Unicode character table")
+	}
+	return nil
+}
+
+// glyph is the number of the glyph of r, or 0 when the font has none.
+func (f *trueType) glyph(r rune) int {
+	c, t, g := int(r), f.chars, 0
+	if f.wide {
+		n := min(t.u32(12), len(t)/12)
+		i := sort.Search(n, func(i int) bool { return t.u32(16+12*i+4) >= c })
+		if at := 16 + 12*i; i < n && c >= t.u32(at) {
+			g = t.u32(at+8) + c - t.u32(at)
+		}
+	} else if c <= 0xFFFF {
+		n := t.u16(6) / 2
+		i := sort.Search(n, func(i int) bool { return t.u16(14+2*i) >= c })
+		start := t.u16(16 + 2*n + 2*i)
+		if i < n && c >= start {
+			delta, at := t.u16(16+4*n+2*i), 16+6*n+2*i
+			if offset := t.u16(at); offset == 0 {
+				g = (c + delta) & 0xFFFF
+			} else if g = t.u16(at + offset + 2*(c-start)); g != 0 {
+				g = (g + delta) & 0xFFFF
+			}
+		}
+	}
+	if g >= f.glyphs {
+		return 0
+	}
+	return g
+}
+
+// width is the width of a glyph in 1/1000 of the size.
+func (f *trueType) width(glyph int) int {
+	return f.scale(f.tables["hmtx"].u16(4 * min(glyph, f.metrics-1)))
+}
+
+// outline is the drawing of a glyph.
+func (f *trueType) outline(glyph int) table {
+	loca := f.tables["loca"]
+	if f.longLoca {
+		return f.tables["glyf"].part(loca.u32(4*glyph), loca.u32(4*glyph+4))
+	}
+	return f.tables["glyf"].part(2*loca.u16(2*glyph), 2*loca.u16(2*glyph+2))
+}
+
+// parts are the glyphs that an outline is made of, when it is a composite one.
+func parts(outline table) []int {
+	if outline.i16(0) >= 0 {
+		return nil
+	}
+	var list []int
+	for at := 10; at+4 <= len(outline); {
+		flags := outline.u16(at)
+		list = append(list, outline.u16(at+2))
+		at += 6
+		if flags&1 != 0 { // two words instead of two bytes
+			at += 2
+		}
+		switch {
+		case flags&8 != 0: // one scale
+			at += 2
+		case flags&0x40 != 0: // x and y scale
+			at += 4
+		case flags&0x80 != 0: // a matrix
+			at += 8
+		}
+		if flags&0x20 == 0 { // no more parts
+			break
+		}
+	}
+	return list
+}
+
+// subset is a font file with only the glyphs of used. The glyphs keep their numbers.
+func (f *trueType) subset(used []int) []byte {
+	keep := map[int]bool{0: true}
+	todo := append([]int{0}, used...)
+	last := 0
+	for len(todo) > 0 {
+		g := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		keep[g] = true
+		last = max(last, g)
+		for _, part := range parts(f.outline(g)) {
+			if part < f.glyphs && !keep[part] {
+				keep[part] = true
+				todo = append(todo, part)
+			}
+		}
+	}
+	count := last + 1
+	var glyf, hmtx []byte
+	loca := make([]byte, 0, 4*count+4)
+	for g := range count {
+		loca = binary.BigEndian.AppendUint32(loca, uint32(len(glyf)))
+		advance, side := 0, 0
+		if keep[g] {
+			glyf = append(glyf, f.outline(g)...)
+			for len(glyf)%4 != 0 {
+				glyf = append(glyf, 0)
+			}
+			table := f.tables["hmtx"]
+			advance, side = table.u16(4*min(g, f.metrics-1)), table.u16(4*g+2)
+			if g >= f.metrics {
+				side = table.u16(4*f.metrics + 2*(g-f.metrics))
+			}
+		}
+		hmtx = binary.BigEndian.AppendUint16(hmtx, uint16(advance))
+		hmtx = binary.BigEndian.AppendUint16(hmtx, uint16(side))
+	}
+	loca = binary.BigEndian.AppendUint32(loca, uint32(len(glyf)))
+	head, hhea, maxp := slices.Clone(f.tables["head"]), slices.Clone(f.tables["hhea"]), slices.Clone(f.tables["maxp"])
+	binary.BigEndian.PutUint32(head[8:], 0)  // the checksum, set below
+	binary.BigEndian.PutUint16(head[50:], 1) // loca has 4 bytes for each glyph
+	binary.BigEndian.PutUint16(hhea[34:], uint16(count))
+	binary.BigEndian.PutUint16(maxp[4:], uint16(count))
+	tables := map[string][]byte{"glyf": glyf, "head": head, "hhea": hhea, "hmtx": hmtx, "loca": loca, "maxp": maxp}
+	for _, tag := range []string{"cvt ", "fpgm", "prep"} { // the hinting
+		if t := f.tables[tag]; len(t) > 0 {
+			tables[tag] = t
+		}
+	}
+	return joinTables(tables)
+}
+
+func checksum(data []byte) uint32 {
+	var sum uint32
+	for len(data) >= 4 {
+		sum += binary.BigEndian.Uint32(data)
+		data = data[4:]
+	}
+	var rest [4]byte
+	copy(rest[:], data)
+	return sum + binary.BigEndian.Uint32(rest[:])
+}
+
+func joinTables(tables map[string][]byte) []byte {
+	tags := make([]string, 0, len(tables))
+	for tag := range tables {
+		tags = append(tags, tag)
+	}
+	slices.Sort(tags)
+	n := len(tags)
+	power := 0
+	for 2<<power <= n {
+		power++
+	}
+	out := []byte{0, 1, 0, 0}
+	for _, v := range []int{n, 16 << power, power, 16*n - 16<<power} {
+		out = binary.BigEndian.AppendUint16(out, uint16(v))
+	}
+	at, headAt := 12+16*n, 0
+	for _, tag := range tags {
+		t := tables[tag]
+		if tag == "head" {
+			headAt = at
+		}
+		out = append(out, tag...)
+		for _, v := range []uint32{checksum(t), uint32(at), uint32(len(t))} {
+			out = binary.BigEndian.AppendUint32(out, v)
+		}
+		at += (len(t) + 3) &^ 3
+	}
+	for _, tag := range tags {
+		out = append(out, tables[tag]...)
+		for len(out)%4 != 0 {
+			out = append(out, 0)
+		}
+	}
+	binary.BigEndian.PutUint32(out[headAt+8:], 0xB1B0AFBA-checksum(out))
+	return out
+}
+
+// readName is the PostScript name of the font, or "Font".
+func (f *trueType) readName() string {
+	t := f.tables["name"]
+	for i := range t.u16(2) {
+		at := 6 + 12*i
+		if t.u16(at+6) != 6 {
+			continue
+		}
+		from := t.u16(4) + t.u16(at+10)
+		var out []byte
+		for _, c := range t.part(from, from+t.u16(at+8)) {
+			if c > ' ' && c < 0x7F && !isDelimiter(c) { // also drops the zero bytes of UTF-16
+				out = append(out, c)
+			}
+		}
+		if len(out) > 0 {
+			return string(out)
+		}
+	}
+	return "Font"
+}
