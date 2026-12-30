@@ -37,6 +37,7 @@ pdf.SetProtection(gopdf.Protection{OwnerPassword: secret, Permissions: gopdf.Per
 | | |
 | --- | --- |
 | Text | `Text`, `Cell`, `MultiCell`, `Write`, justified text, underline, strike out, the number of pages |
+| Other scripts | Arabic letters are joined, Hebrew and Arabic run from right to left, also mixed with English; Thai, Hebrew and Arabic marks are placed by the font |
 | Fonts | TrueType, with only the used glyphs in the file; the 14 standard fonts; fallback fonts, also for one family |
 | Images | PNG, JPEG and GIF, with transparency; equal images are stored once |
 | Drawing | lines, rectangles, circles, polygons, curves, clipping, rotation, scaling, transparency |
@@ -57,8 +58,9 @@ pdf.SetProtection(gopdf.Protection{OwnerPassword: secret, Permissions: gopdf.Per
 
 ## What it does not do
 
-HTML, tables, forms, signatures, PDF/A and gradients. It does not join Arabic or Indic letters or order text from right to
-left, has no colour emoji, and takes no fonts with PostScript outlines (most `.otf` files). It cannot import encrypted or
+HTML, tables, forms, signatures, PDF/A and gradients. It does not shape Indic scripts, has no colour emoji, and takes no
+fonts with PostScript outlines (most `.otf` files). Arabic needs a font with the presentation forms of Unicode, such as
+Noto Sans Arabic. A Thai line can end inside a word. It cannot import encrypted or
 damaged files, or a page with several content streams that are packed with LZW. Layers of an imported page are all shown.
 
 ## Tests

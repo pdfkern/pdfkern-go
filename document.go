@@ -408,7 +408,7 @@ func (d *Document) SetProtection(p Protection) {
 
 // SetTFPDFCompat makes the text of the document run as in the PHP library tFPDF: a character that no font has is drawn
 // as a box, but counts as nothing when a text is aligned or broken, and a line breaks only at a space, also in Chinese
-// and Japanese. A program that moves from PHP then keeps its layout.
+// and Japanese (but not in Thai). Hebrew and Arabic still run from right to left: do not reverse them as for tFPDF. A program that moves from PHP then keeps its layout.
 func (d *Document) SetTFPDFCompat(on bool) { d.tfpdf = on }
 
 // resource is the name of a font, an image, ... on the current page.

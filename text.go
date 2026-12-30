@@ -7,16 +7,8 @@ import (
 	"unicode/utf8"
 )
 
-// chars is txt as it is drawn. Control characters are left out.
-func (d *Document) chars(txt string) []char {
-	list := make([]char, 0, len(txt))
-	for _, r := range txt {
-		if r >= ' ' && r != 0x7F || r == '\t' {
-			list = append(list, d.char(r))
-		}
-	}
-	return list
-}
+// chars is txt as it is drawn, from left to right. Control characters are left out.
+func (d *Document) chars(txt string) []char { return d.visual(d.logical(txt)) }
 
 func widthOf(list []char) (sum int) {
 	for _, c := range list {
@@ -62,44 +54,46 @@ func (d *Document) show(x, y float64, txt string, gap float64) {
 	}
 	d.putf("BT %n %n Td", x*d.k, (d.h-y)*d.k)
 	total := 0.0
-	run := func(list []char) {
-		for len(list) > 0 {
-			f, n := list[0].font, 0
-			for n < len(list) && list[n].font == f {
-				n++
-			}
-			d.putf(" /%s %n Tf [<", d.resource(f), d.fontSize)
-			for _, c := range list[:n] {
-				total += float64(c.width)
-				if f.ttf == nil {
-					d.page.content = fmt.Appendf(d.page.content, "%02X", c.code)
-				} else {
-					d.page.content = fmt.Appendf(d.page.content, "%04X", c.code)
-					if _, ok := f.used[c.code]; !ok && c.code != 0 {
-						f.used[c.code] = c.r
-					}
-				}
-				if c.r == ' ' && gap != 0 {
-					total += gap
-					d.putf("> %n <", -gap)
-				}
-			}
-			d.putf(">] TJ")
-			list = list[n:]
-		}
-	}
-	for i, part := range d.splitAlias(txt) {
-		if i > 0 { // Output puts the number of pages here
-			f := d.char('0').font // a fallback when the current font has no digits
-			for _, digit := range d.chars("0123456789") {
-				if digit.font == f && f.ttf != nil && digit.code != 0 {
-					f.used[digit.code] = digit.r
+	for list := d.chars(txt); len(list) > 0; {
+		f, n := list[0].font, 0
+		if list[0].alias { // Output puts the number of pages here
+			for _, r := range "0123456789" {
+				if digit, _ := f.char(r); f.ttf != nil && digit.code != 0 {
+					f.used[digit.code] = r
 				}
 			}
 			d.putf(" /%s %n Tf %s", d.resource(f), d.fontSize, aliasMark(f))
-			total += float64(widthOf(d.chars(d.alias)))
+			total += float64(list[0].width)
+			list = list[1:]
+			continue
 		}
-		run(d.chars(part))
+		for n < len(list) && list[n].font == f && !list[n].alias {
+			n++
+		}
+		d.putf(" /%s %n Tf [<", d.resource(f), d.fontSize)
+		for _, c := range list[:n] {
+			total += float64(c.width)
+			if c.placed {
+				d.putf(">] TJ %n Ts [%d <", float64(c.dy)*d.fontSize/1000, -c.dx)
+			}
+			if f.ttf == nil {
+				d.page.content = fmt.Appendf(d.page.content, "%02X", c.code)
+			} else {
+				d.page.content = fmt.Appendf(d.page.content, "%04X", c.code)
+				if _, ok := f.used[c.code]; !ok && c.code != 0 {
+					f.used[c.code] = c.r
+				}
+			}
+			if c.placed { // back to the end of the letter
+				d.putf("> %d] TJ 0 Ts [<", f.ttf.width(c.code)+c.dx)
+			}
+			if c.r == ' ' && gap != 0 {
+				total += gap
+				d.putf("> %n <", -gap)
+			}
+		}
+		d.putf(">] TJ")
+		list = list[n:]
 	}
 	d.putf(" ET\n")
 	thick, under := 50, -100
@@ -119,13 +113,6 @@ func (d *Document) show(x, y float64, txt string, gap float64) {
 	if color {
 		d.putf("Q\n")
 	}
-}
-
-func (d *Document) splitAlias(txt string) []string {
-	if d.alias == "" {
-		return []string{txt}
-	}
-	return strings.Split(txt, d.alias)
 }
 
 // aliasMark holds the place of the number of pages in the content of a page. A page has no zero bytes else.
@@ -253,7 +240,8 @@ func (d *Document) cellText(w, h float64, txt, align string, link int, linkStr s
 // line is a part of a text that fits in a width.
 type line struct {
 	text string
-	full bool // the text goes on, and the line broke between words: it may be justified
+	full bool   // the text goes on, and the line broke between words: it may be justified
+	mark string // gives the line the direction of its text
 }
 
 // Characters that do not start or do not end a line of Chinese or Japanese.
@@ -268,7 +256,7 @@ func isCJK(r rune) bool {
 
 // breaks reports that a line may end between a and b.
 func (d *Document) breaks(a, b rune) bool {
-	return !d.tfpdf && (isCJK(a) || isCJK(b)) && a != ' ' && b != ' ' && !strings.ContainsRune(notFirst, b) && !strings.ContainsRune(notLast, a)
+	return breaksThai(a, b) || !d.tfpdf && (isCJK(a) || isCJK(b)) && a != ' ' && b != ' ' && !strings.ContainsRune(notFirst, b) && !strings.ContainsRune(notLast, a)
 }
 
 // lines breaks txt. first is the width of the first line and rest that of the others. A first line that has no room for
@@ -278,43 +266,56 @@ func (d *Document) lines(txt string, first, rest float64) []line {
 	room := func(w float64) float64 { return w*d.k*1000/d.fontSize + 1e-6 }
 	var out []line
 	for _, part := range strings.Split(txt, "\n") {
-		start, end, next, width := 0, -1, 0, 0 // the line, its last possible end, where the next one starts
+		list := d.logical(part)
+		mark := ""
+		if direction, mixed := textDirection(list); mixed {
+			mark = string(direction)
+		}
+		start, end, width := 0, -1, 0 // the line, its last possible end
+		begin, next, after := 0, 0, 0 // the first character of the line, and where the next line starts
 		var before rune
-		for i := 0; i < len(part); {
-			r, size := utf8.DecodeRuneInString(part[i:])
+		for i := 0; i < len(list); {
+			c := list[i]
 			limit := room(rest)
 			if len(out) == 0 {
 				limit = room(first)
 			}
+			r, _ := utf8.DecodeRuneInString(part[c.at:]) // c.r is a space for a tab and a no-break space too
 			if r == ' ' {
-				end, next = i, i+1
-			} else if i > start && d.breaks(before, r) {
-				end, next = i, i
+				end, next, after = c.at, c.at+1, i+1
+			} else if i > begin && d.breaks(before, r) {
+				end, next, after = c.at, c.at, i
 			}
-			if r >= ' ' || r == '\t' {
-				width += d.char(r).count
-			}
+			width += c.count
 			before = r
 			if float64(width) <= limit {
-				i += size
+				i++
 				continue
 			}
 			switch {
 			case end >= 0:
-				out = append(out, line{part[start:end], true})
-				i = next
+				out = append(out, line{part[start:end], true, mark})
+				start, i = next, after
 			case len(out) == 0 && first < rest:
 				out = append(out, line{})
-				i = start
+				i = begin
 			default: // one long word
-				if i == start {
-					i += size
+				if i == begin {
+					i++
 				}
-				out = append(out, line{part[start:i], false})
+				for i < len(list) && list[i].mark {
+					i++
+				}
+				to := len(part)
+				if i < len(list) {
+					to = list[i].at
+				}
+				out = append(out, line{part[start:to], false, mark})
+				start = to
 			}
-			start, end, width, before = i, -1, 0, 0
+			begin, end, width, before = i, -1, 0, 0
 		}
-		out = append(out, line{part[start:], false})
+		out = append(out, line{part[start:], false, mark})
 	}
 	return out
 }
@@ -363,7 +364,7 @@ func (d *Document) MultiCell(w, h float64, txt, border, align string, fill bool)
 		if !l.full {
 			a = strings.Replace(a, "J", "L", 1)
 		}
-		d.CellFormat(w, h, l.text, b, 2, a, fill, 0, "")
+		d.CellFormat(w, h, l.mark+l.text, b, 2, a, fill, 0, "")
 	}
 	d.x = d.left
 }
@@ -393,7 +394,7 @@ func (d *Document) write(h float64, txt string, link int, linkStr string) {
 		if !last {
 			ln = 1
 		}
-		d.CellFormat(max(width, 1e-9), h, l.text, "", ln, "", false, link, linkStr)
+		d.CellFormat(max(width, 1e-9), h, l.mark+l.text, "", ln, "", false, link, linkStr)
 	}
 }
 

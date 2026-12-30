@@ -162,6 +162,13 @@ type char struct {
 	code  int
 	width int // how far the pen moves, in 1/1000 of the size
 	count int // the width that alignment and line breaks use
+	at    int // where it starts in the text
+
+	alias  bool // the number of pages
+	hidden bool // not drawn
+	mark   bool // belongs to the letter before it
+	placed bool // dx and dy are set
+	dx, dy int  // from the end of the letter to the origin of the mark, in 1/1000 of the size
 }
 
 // char finds the glyph of r in the current font or in a fallback font.

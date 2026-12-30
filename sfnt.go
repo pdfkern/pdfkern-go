@@ -50,6 +50,8 @@ type trueType struct {
 	underAt   int
 	underSize int
 	psName    string
+	onLetters []table // the subtables of GPOS that put a mark on a letter
+	onMarks   []table // and on another mark
 }
 
 func parseTrueType(data []byte) (*trueType, error) {
@@ -117,6 +119,7 @@ func parseTrueType(data []byte) (*trueType, error) {
 		f.underAt, f.underSize = -100, 50
 	}
 	f.psName = f.readName()
+	f.findMarks()
 	return f, f.findChars()
 }
 
@@ -335,4 +338,91 @@ func (f *trueType) readName() string {
 		}
 	}
 	return "Font"
+}
+
+// findMarks reads from GPOS where the marks go.
+func (f *trueType) findMarks() {
+	gpos := f.tables["GPOS"]
+	features, lookups := gpos.u16(6), gpos.u16(8)
+	seen := map[int]bool{}
+	steps := 0 // a damaged font could repeat its lists
+	for i := range gpos.u16(features) {
+		record := features + 2 + 6*i
+		if tag := string(gpos.part(record, record+4)); tag != "mark" && tag != "mkmk" {
+			continue
+		}
+		feature := features + gpos.u16(record+4)
+		for k := range gpos.u16(feature + 2) {
+			if steps++; steps > 100_000 {
+				return
+			}
+			index := gpos.u16(feature + 4 + 2*k)
+			if seen[index] || index >= gpos.u16(lookups) {
+				continue
+			}
+			seen[index] = true
+			lookup := lookups + gpos.u16(lookups+2+2*index)
+			for n := range gpos.u16(lookup + 4) {
+				if steps++; steps > 100_000 {
+					return
+				}
+				kind, at := gpos.u16(lookup), lookup+gpos.u16(lookup+6+2*n)
+				if kind == 9 { // the subtable is far away
+					kind, at = gpos.u16(at+2), at+gpos.u32(at+4)
+				}
+				sub := gpos.part(at, len(gpos))
+				if len(f.onLetters)+len(f.onMarks) >= 1000 { // more than any font has: it is damaged
+					return
+				}
+				switch {
+				case sub == nil:
+				case kind == 4:
+					f.onLetters = append(f.onLetters, sub)
+				case kind == 6:
+					f.onMarks = append(f.onMarks, sub)
+				}
+			}
+		}
+	}
+}
+
+// covered is the index of a glyph in a coverage table, or -1.
+func covered(t table, glyph int) int {
+	n := t.u16(2)
+	switch t.u16(0) {
+	case 1:
+		i := sort.Search(n, func(i int) bool { return t.u16(4+2*i) >= glyph })
+		if i < n && t.u16(4+2*i) == glyph {
+			return i
+		}
+	case 2:
+		i := sort.Search(n, func(i int) bool { return t.u16(4+6*i+2) >= glyph })
+		if start := t.u16(4 + 6*i); i < n && glyph >= start {
+			return t.u16(4+6*i+4) + glyph - start
+		}
+	}
+	return -1
+}
+
+// attach is how far the origin of a mark is from that of the glyph that it is on.
+func (f *trueType) attach(list []table, on, mark int) (x, y int, ok bool) {
+	for _, t := range list {
+		m := covered(t.part(t.u16(2), len(t)), mark)
+		if m < 0 {
+			continue
+		}
+		b := covered(t.part(t.u16(4), len(t)), on)
+		marks, classes, anchors := t.u16(8), t.u16(6), t.u16(10)
+		class := t.u16(marks + 2 + 4*m)
+		if b < 0 || class >= classes {
+			continue
+		}
+		anchor := t.u16(anchors + 2 + 2*(b*classes+class))
+		if anchor == 0 {
+			continue
+		}
+		from, to := marks+t.u16(marks+4+4*m), anchors+anchor
+		return f.scale(t.i16(to+2) - t.i16(from+2)), f.scale(t.i16(to+4) - t.i16(from+4)), true
+	}
+	return 0, 0, false
 }
