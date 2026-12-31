@@ -1,7 +1,7 @@
 # pdfkern
 
 Make PDF files in Go: text in any TrueType font, images, drawings, and pages of existing PDF files, with encryption.
-Pure Go, no dependencies. The methods have the names of `gofpdf`, which is archived.
+Pure Go, no dependencies. The methods have the names of `gofpdf`, which is archived: see [Moving from gofpdf](MIGRATING.md).
 
 ```sh
 go get github.com/pdfkern/pdfkern-go
@@ -36,12 +36,14 @@ pdf.SetProtection(pdfkern.Protection{OwnerPassword: secret, Permissions: pdfkern
 
 | | |
 | --- | --- |
-| Text | `Text`, `Cell`, `MultiCell`, `Write`, justified text, underline, strike out, the number of pages |
+| Text | `Text`, `Cell`, `MultiCell`, `Write`, kerning, justified text, underline, strike out, small text above or below the line, the number of pages |
 | Other scripts | Arabic letters are joined, Hebrew and Arabic run from right to left, also mixed with English; Thai, Hebrew and Arabic marks are placed by the font |
 | Fonts | TrueType, with only the used glyphs in the file; the 14 standard fonts; fallback fonts, also for one family |
 | Images | PNG, JPEG and GIF, with transparency; equal images are stored once |
-| Drawing | lines, rectangles, circles, polygons, curves, clipping, rotation, scaling, transparency |
-| Pages | headers, footers, automatic page breaks, links, bookmarks |
+| Drawing | lines, rectangles, circles, arcs, polygons, curves, gradients, clipping also with text, rotation, scaling, skew, mirror, transparency, spot colours |
+| Templates | a drawing that is stored once and used many times |
+| Pages | headers, footers, automatic page breaks, links, bookmarks, layers, page boxes for the print, going back to a page |
+| Files | attachments, for the document or a place on a page |
 | Existing PDFs | draws their pages, turned and cropped as a viewer shows them |
 | Protection | AES-256, or 40-bit RC4 to match old files |
 
@@ -58,9 +60,9 @@ pdf.SetProtection(pdfkern.Protection{OwnerPassword: secret, Permissions: pdfkern
 
 ## What it does not do
 
-HTML, tables, forms, signatures, PDF/A and gradients. It does not shape Indic scripts, has no colour emoji, and takes no
+HTML, SVG, tables, forms, signatures and PDF/A. The standard fonts have no kerning. It does not shape Indic scripts, has no colour emoji, and takes no
 fonts with PostScript outlines (most `.otf` files). Arabic needs a font with the presentation forms of Unicode, such as
-Noto Sans Arabic. A Thai line can end inside a word. It cannot import encrypted or
+Noto Sans Arabic. A Thai line can end inside a word. An Arabic word that is longer than its line can stick out a little. It cannot import encrypted or
 damaged files, or a page with several content streams that are packed with LZW. Layers of an imported page are all shown.
 
 ## Tests
@@ -73,6 +75,6 @@ go test ./...
 go test -run xxx -fuzz FuzzOpen -fuzztime 1m .
 ```
 
-This library was `github.com/lavluda/gopdf` until v0.3.0. To move, change the import path and the package name.
+This library was `github.com/lavluda/gopdf` until v0.3.0. [How to move](MIGRATING.md#moving-from-lavludagopdf).
 
 MIT License. The font in `testdata` has its own licence.

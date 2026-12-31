@@ -66,7 +66,26 @@ func (d *Document) logical(txt string) []char {
 		list = joinArabic(list)
 		placeMarks(list)
 	}
+	d.kern(list)
 	return list
+}
+
+// kern gives each letter the distance from the one before it, and the spaces the word spacing.
+func (d *Document) kern(list []char) {
+	last := -1
+	for i := range list {
+		c := &list[i]
+		if c.r == ' ' && d.wordSpacing != 0 {
+			c.count += d.wordGap()
+		}
+		if c.hidden || c.mark {
+			continue
+		}
+		if !d.noKerning && !d.tfpdf && last >= 0 && !c.alias && !list[last].alias && c.font == list[last].font && c.font.ttf != nil {
+			c.kern = c.font.ttf.kern(list[last].code, c.code)
+		}
+		last = i
+	}
 }
 
 func isArabic(r rune) bool { return r >= 0x0600 && r <= 0x06FF }
@@ -366,14 +385,18 @@ func (d *Document) reorder(list []char) []char {
 		}
 	}
 
-	type unit struct{ from, to, level int } // a letter with its marks
+	type unit struct{ from, to, level, kern int } // a letter with its marks
 	var units []unit
 	for i := range list {
 		if list[i].mark && len(units) > 0 {
 			units[len(units)-1].to = i + 1
 			continue
 		}
-		units = append(units, unit{i, i + 1, level[i]})
+		kern := list[i].kern
+		if n := len(units); n > 0 && units[n-1].level != level[i] { // they will not stand side by side
+			kern = 0
+		}
+		units = append(units, unit{i, i + 1, level[i], kern})
 	}
 	for deep := 2; deep >= 1; deep-- {
 		for i := 0; i < len(units); i++ {
@@ -385,12 +408,20 @@ func (d *Document) reorder(list []char) []char {
 		}
 	}
 	out := make([]char, 0, len(list))
+	between := 0 // the space before the next letter that comes from the one before it
 	for _, u := range units {
+		kern := between
+		if between = 0; u.level == 1 { // the letter that is read before it stands to its right
+			between = u.kern
+		} else {
+			kern += u.kern
+		}
 		if m := mirrored[list[u.from].r]; m != 0 && u.level == 1 {
 			other := d.char(m)
 			other.at = list[u.from].at
 			list[u.from] = other
 		}
+		list[u.from].kern = kern
 		out = append(out, list[u.from:u.to]...)
 	}
 	return out

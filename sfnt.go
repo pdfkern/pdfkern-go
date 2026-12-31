@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"math/bits"
 	"slices"
 	"sort"
 )
@@ -50,8 +52,11 @@ type trueType struct {
 	underAt   int
 	underSize int
 	psName    string
-	onLetters []table // the subtables of GPOS that put a mark on a letter
-	onMarks   []table // and on another mark
+	onLetters []table        // the subtables of GPOS that put a mark on a letter
+	onMarks   []table        // and on another mark
+	pairs     [][]table      // the subtables of GPOS that kern, by lookup
+	oldPairs  []table        // the subtables of the older table kern, for a font without them
+	kerned    map[[2]int]int // the results of kern
 }
 
 func parseTrueType(data []byte) (*trueType, error) {
@@ -119,7 +124,7 @@ func parseTrueType(data []byte) (*trueType, error) {
 		f.underAt, f.underSize = -100, 50
 	}
 	f.psName = f.readName()
-	f.findMarks()
+	f.findPositions()
 	return f, f.findChars()
 }
 
@@ -340,15 +345,24 @@ func (f *trueType) readName() string {
 	return "Font"
 }
 
-// findMarks reads from GPOS where the marks go.
-func (f *trueType) findMarks() {
+// findPositions reads from GPOS where the marks go and which letters move closer together.
+func (f *trueType) findPositions() {
+	kerning := map[int][]table{} // by the number of the lookup
+	defer func() {
+		for _, index := range slices.Sorted(maps.Keys(kerning)) {
+			f.pairs = append(f.pairs, kerning[index])
+		}
+		if f.pairs == nil {
+			f.findOldPairs()
+		}
+	}()
 	gpos := f.tables["GPOS"]
 	features, lookups := gpos.u16(6), gpos.u16(8)
 	seen := map[int]bool{}
-	steps := 0 // a damaged font could repeat its lists
+	steps, subtables := 0, 0 // a damaged font could repeat its lists
 	for i := range gpos.u16(features) {
 		record := features + 2 + 6*i
-		if tag := string(gpos.part(record, record+4)); tag != "mark" && tag != "mkmk" {
+		if tag := string(gpos.part(record, record+4)); tag != "mark" && tag != "mkmk" && tag != "kern" {
 			continue
 		}
 		feature := features + gpos.u16(record+4)
@@ -371,11 +385,13 @@ func (f *trueType) findMarks() {
 					kind, at = gpos.u16(at+2), at+gpos.u32(at+4)
 				}
 				sub := gpos.part(at, len(gpos))
-				if len(f.onLetters)+len(f.onMarks) >= 1000 { // more than any font has: it is damaged
+				if subtables++; subtables > 1000 { // more than any font has: it is damaged
 					return
 				}
 				switch {
 				case sub == nil:
+				case kind == 2:
+					kerning[index] = append(kerning[index], sub)
 				case kind == 4:
 					f.onLetters = append(f.onLetters, sub)
 				case kind == 6:
@@ -425,4 +441,107 @@ func (f *trueType) attach(list []table, on, mark int) (x, y int, ok bool) {
 		return f.scale(t.i16(to+2) - t.i16(from+2)), f.scale(t.i16(to+4) - t.i16(from+4)), true
 	}
 	return 0, 0, false
+}
+
+// findOldPairs reads the table kern.
+func (f *trueType) findOldPairs() {
+	t := f.tables["kern"]
+	if t.u16(0) != 0 {
+		return
+	}
+	for at, n := 4, min(t.u16(2), 100); n > 0; n-- {
+		size, coverage := t.u16(at+2), t.u16(at+4)
+		if coverage == 1 { // format 0: horizontal distances of pairs
+			f.oldPairs = append(f.oldPairs, t.part(at+6, len(t))) // the size overflows in fonts with many pairs
+		}
+		at += size
+	}
+}
+
+// kern is how much further apart than their widths two glyphs stand, in 1/1000 of the size. It is mostly negative.
+func (f *trueType) kern(first, second int) int {
+	if f.pairs == nil && f.oldPairs == nil {
+		return 0
+	}
+	key := [2]int{first, second}
+	v, ok := f.kerned[key]
+	if !ok {
+		if f.kerned == nil {
+			f.kerned = map[[2]int]int{}
+		}
+		v = f.scale(f.findKern(first, second))
+		f.kerned[key] = v
+	}
+	return v
+}
+
+func (f *trueType) findKern(first, second int) int {
+	for _, lookup := range f.pairs {
+		for _, t := range lookup { // the first subtable that knows the pair decides
+			v, ok := pairDistance(t, first, second)
+			if v != 0 {
+				return v
+			}
+			if ok {
+				break
+			}
+		}
+	}
+	for _, t := range f.oldPairs {
+		n := min(t.u16(0), (len(t)-8)/6)
+		key := first<<16 | second
+		if i := sort.Search(n, func(i int) bool { return t.u32(8+6*i) >= key }); i < n && t.u32(8+6*i) == key {
+			return t.i16(8 + 6*i + 4)
+		}
+	}
+	return 0
+}
+
+// pairDistance is the distance of a pair in a subtable of GPOS, and whether the subtable knows the pair.
+func pairDistance(t table, first, second int) (int, bool) {
+	index := covered(t.part(t.u16(2), len(t)), first)
+	if index < 0 {
+		return 0, false
+	}
+	size := func(format int) int { return 2 * bits.OnesCount(uint(format&0xFF)) }
+	format := t.u16(4) // which values a pair has: the distance is the bit 4, after the two of a shift
+	values, all := size(format&3), size(format)+size(t.u16(6))
+	distance := func(at int) int {
+		if format&4 == 0 {
+			return 0
+		}
+		return t.i16(at + values)
+	}
+	switch t.u16(0) {
+	case 1: // a list for each first glyph
+		set := t.part(t.u16(10+2*index), len(t))
+		n, record := set.u16(0), 2+all
+		i := sort.Search(n, func(i int) bool { return set.u16(2+record*i) >= second })
+		if i < n && set.u16(2+record*i) == second {
+			return distance(t.u16(10+2*index) + 2 + record*i + 2), true
+		}
+	case 2: // classes of glyphs
+		a, b := classOf(t.part(t.u16(8), len(t)), first), classOf(t.part(t.u16(10), len(t)), second)
+		if a < t.u16(12) && b < t.u16(14) {
+			return distance(16 + all*(a*t.u16(14)+b)), true
+		}
+	}
+	return 0, false
+}
+
+// classOf is the class of a glyph in a class definition table.
+func classOf(t table, glyph int) int {
+	switch t.u16(0) {
+	case 1:
+		if i := glyph - t.u16(2); i >= 0 && i < t.u16(4) {
+			return t.u16(6 + 2*i)
+		}
+	case 2:
+		n := t.u16(2)
+		i := sort.Search(n, func(i int) bool { return t.u16(4+6*i+2) >= glyph })
+		if i < n && glyph >= t.u16(4+6*i) {
+			return t.u16(4 + 6*i + 4)
+		}
+	}
+	return 0
 }

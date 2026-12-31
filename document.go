@@ -10,6 +10,7 @@ package pdfkern
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"time"
@@ -30,18 +31,29 @@ var pageSizes = map[string]SizeType{
 
 type rgb [3]int
 
+// ink is a colour: an RGB one, or a tint of a spot colour.
+type ink struct {
+	rgb
+	spot *spotColor
+	tint int // percent
+}
+
 // state is what a header or a footer gets back as it was.
 type state struct {
 	font          *font
 	family, style string
 	fontSize      float64 // points
 	lineWidth     float64
-	draw, fill    rgb
-	text          rgb
+	draw, fill    ink
+	text          ink
 	lineCap, join int
 	dash          []float64
 	dashPhase     float64
 	alpha         alphaState
+	noKerning     bool
+	wordSpacing   float64
+	textMode      int     // 0 fills the letters, 1 draws their line, 2 both, 3 none; 4 more: they also clip
+	underline     float64 // the thickness of the underline, times that of the font
 }
 
 type alphaState struct {
@@ -54,33 +66,42 @@ type page struct {
 	content   []byte
 	resources map[string]any
 	links     []pageLink
+	boxes     map[name]array
 }
 
-// Document is a PDF document that is being made. New makes one.
-type Document struct {
-	state
-	err     error
-	k       float64 // points in a unit
-	fontDir string
-
-	pages      []*page
-	page       *page // nil before the first page
-	closed     bool
-	defaultW   float64 // the size of the pages of AddPage
-	defaultH   float64
-	w, h, x, y float64
-	left, top  float64
-	right      float64
-	cellMargin float64
-	lastHeight float64
-	nested     int // the clippings and transformations that are not ended
-
+// setup is what a template gets back as it was, besides the state.
+type setup struct {
+	w, h, x, y  float64
+	left, top   float64
+	right       float64
+	cellMargin  float64
+	lastHeight  float64
 	autoBreak   bool
 	breakMargin float64
 	acceptBreak func() bool
 	header      func()
 	footer      func()
-	inHeader    bool // in the header or the footer: no automatic page break
+}
+
+// Document is a PDF document that is being made. New makes one.
+type Document struct {
+	state
+	setup
+	err     error
+	k       float64 // points in a unit
+	unit    string
+	fontDir string
+
+	pages      []*page
+	page       *page // nil before the first page
+	number     int   // of the current page
+	closed     bool
+	defaultW   float64 // the size of the pages of AddPage
+	defaultH   float64
+	nested     int  // the clippings and transformations that are not ended
+	inHeader   bool // in the header or the footer: no automatic page break
+	inTemplate bool // in the function of CreateTemplate
+	last       bool // the footer is that of the last page
 
 	usesAlpha bool // SetAlpha was called
 
@@ -97,10 +118,22 @@ type Document struct {
 	sources    map[string]*Source
 	ids        map[any]int // the numbers of the resources
 
+	spots       map[string]*spotColor
+	layers      []*layer
+	layer       *layer // the one that is open
+	layerPane   bool
+	boxes       map[name]array // of the next pages
+	attachments []Attachment
+	script      string
+	xmp         []byte
+	zoom        string
+	layout      string
+
 	links      []linkTarget
 	bookmarks  []bookmark
 	info       dict
 	created    time.Time
+	modified   time.Time
 	plain      bool // no compression
 	protection *Protection
 }
@@ -117,13 +150,13 @@ func New(orientation, unit, size, fontDir string) *Document {
 	}
 	switch strings.ToLower(unit) {
 	case "pt", "point":
-		d.k = 1
+		d.k, d.unit = 1, "pt"
 	case "", "mm":
-		d.k = 72 / 25.4
+		d.k, d.unit = 72/25.4, "mm"
 	case "cm":
-		d.k = 72 / 2.54
+		d.k, d.unit = 72/2.54, "cm"
 	case "in", "inch":
-		d.k = 72
+		d.k, d.unit = 72, "in"
 	default:
 		d.k = 1
 		d.SetErrorf("pdfkern: the unit %q is not known", unit)
@@ -141,7 +174,7 @@ func New(orientation, unit, size, fontDir string) *Document {
 	margin := 28.35 / d.k // 1 cm
 	d.left, d.top, d.right, d.cellMargin = margin, margin, margin, margin/10
 	d.lineWidth, d.fontSize = 0.567/d.k, 12
-	d.alpha = alphaState{1, "Normal"}
+	d.alpha, d.underline = alphaState{1, "Normal"}, 1
 	d.SetAutoPageBreak(true, 2*margin)
 	return d
 }
@@ -177,6 +210,9 @@ func (d *Document) SetError(err error) {
 // SetErrorf is SetError with a formatted text.
 func (d *Document) SetErrorf(format string, args ...any) { d.SetError(fmt.Errorf(format, args...)) }
 
+// ClearError forgets the error. The document may lack what the failed call should have drawn.
+func (d *Document) ClearError() { d.err = nil }
+
 // onPage reports that something can be drawn.
 func (d *Document) onPage(what string) bool {
 	if d.err == nil && (d.page == nil || d.closed) {
@@ -203,6 +239,10 @@ func (d *Document) AddPageSize(w, h float64) {
 		d.SetError(errors.New("pdfkern: the document is finished"))
 		return
 	}
+	if d.inTemplate {
+		d.SetError(errors.New("pdfkern: a template cannot start a page"))
+		return
+	}
 	if !(w > 0 && h > 0) || math.IsInf(w, 0) || math.IsInf(h, 0) {
 		d.SetErrorf("pdfkern: a page of %v x %v is not possible", w, h)
 		return
@@ -211,8 +251,9 @@ func (d *Document) AddPageSize(w, h float64) {
 	if d.err != nil {
 		return
 	}
-	d.page = &page{w: w * d.k, h: h * d.k, resources: map[string]any{}}
+	d.page = &page{w: w * d.k, h: h * d.k, resources: map[string]any{}, boxes: maps.Clone(d.boxes)}
 	d.pages = append(d.pages, d.page)
+	d.number = len(d.pages)
 	d.w, d.h, d.x, d.y = w, h, d.left, d.top
 	d.putState()
 	d.runHook(d.header)
@@ -223,11 +264,18 @@ func (d *Document) endPage() {
 	if d.page == nil {
 		return
 	}
+	d.EndLayer()
 	if d.nested > 0 {
 		d.SetError(errors.New("pdfkern: a clipping or a transformation is not ended on its page"))
 		return
 	}
+	if d.number != len(d.pages) { // the footer of this page is drawn already
+		if d.SetPage(len(d.pages)); d.err != nil {
+			return
+		}
+	}
 	d.runHook(d.footer)
+	d.EndLayer()
 }
 
 // runHook calls a header or a footer and sets the font and the colours back.
@@ -237,7 +285,9 @@ func (d *Document) runHook(hook func()) {
 	}
 	saved, nested := d.state, d.nested
 	d.inHeader = true
+	d.textMode, d.wordSpacing = 0, 0
 	hook()
+	d.EndLayer()
 	d.inHeader = false
 	if d.nested != nested {
 		d.SetError(errors.New("pdfkern: a header or a footer does not end its clipping or transformation"))
@@ -250,6 +300,25 @@ func (d *Document) runHook(hook func()) {
 
 // SetHeaderFunc sets what is drawn at the start of every page.
 func (d *Document) SetHeaderFunc(draw func()) { d.header = draw }
+
+// SetHeaderFuncMode is SetHeaderFunc. With home, the position is at the top-left margins after the header.
+func (d *Document) SetHeaderFuncMode(draw func(), home bool) {
+	d.header = draw
+	if home && draw != nil {
+		d.header = func() {
+			draw()
+			d.SetHomeXY()
+		}
+	}
+}
+
+// SetFooterFuncLpi is SetFooterFunc with a function that is told whether the page is the last one.
+func (d *Document) SetFooterFuncLpi(draw func(lastPage bool)) {
+	d.footer = nil
+	if draw != nil {
+		d.footer = func() { draw(d.last) }
+	}
+}
 
 // SetFooterFunc sets what is drawn at the end of every page.
 func (d *Document) SetFooterFunc(draw func()) { d.footer = draw }
@@ -271,7 +340,7 @@ func (d *Document) SetAcceptPageBreakFunc(accept func() bool) { d.acceptBreak = 
 
 // breakPage starts a page when something of the height h does not fit any more. The x stays.
 func (d *Document) breakPage(h float64) {
-	if d.inHeader || d.y+h <= d.PageBreakTrigger() {
+	if d.inHeader || d.inTemplate || d.number != len(d.pages) || d.y+h <= d.PageBreakTrigger() {
 		return
 	}
 	accept := d.autoBreak
@@ -286,13 +355,87 @@ func (d *Document) breakPage(h float64) {
 }
 
 // PageNo is the number of the current page, or 0 before the first one.
-func (d *Document) PageNo() int { return len(d.pages) }
+func (d *Document) PageNo() int { return d.number }
+
+// SetPage goes back to a page, for example to fill in a table of contents, or on to the last one. The next AddPage adds a
+// page after the last one. Except on the last page, no page break is automatic.
+func (d *Document) SetPage(number int) {
+	if !d.onPage("SetPage") {
+		return
+	}
+	if number < 1 || number > len(d.pages) {
+		d.SetErrorf("pdfkern: there is no page %d", number)
+		return
+	}
+	if d.nested > 0 || d.inHeader || d.inTemplate {
+		d.SetErrorf("pdfkern: SetPage is not possible in a header, a footer, a template, a clipping or a transformation")
+		return
+	}
+	d.EndLayer()
+	d.number, d.page = number, d.pages[number-1]
+	d.w, d.h = d.page.w/d.k, d.page.h/d.k
+	d.putState()
+}
 
 // PageCount is the number of pages so far.
 func (d *Document) PageCount() int { return len(d.pages) }
 
 // GetPageSize is the size of the current page.
 func (d *Document) GetPageSize() (width, height float64) { return d.w, d.h }
+
+// PageSize is the size of a page, and the unit of the document.
+func (d *Document) PageSize(number int) (width, height float64, unit string) {
+	if number < 1 || number > len(d.pages) {
+		return 0, 0, d.unit
+	}
+	p := d.pages[number-1]
+	return p.w / d.k, p.h / d.k, d.unit
+}
+
+// GetPageSizeStr is an upright size of New by its name.
+func (d *Document) GetPageSizeStr(size string) SizeType {
+	s, ok := pageSizes[strings.ToLower(size)]
+	if !ok {
+		d.SetErrorf("pdfkern: the page size %q is not known", size)
+	}
+	return SizeType{s.Wd / d.k, s.Ht / d.k}
+}
+
+// PageBox is a rectangle of a page. Its y counts from the bottom of the page, as PDF does.
+type PageBox struct {
+	SizeType
+	PointType
+}
+
+// SetPageBox sets a rectangle for the print, on the current page and all that follow: "trim" is the page after the cut,
+// "bleed" the part that is printed, "art" the content, and "crop" what a viewer shows. y counts from the bottom.
+func (d *Document) SetPageBox(kind string, x, y, w, h float64) {
+	d.SetPageBoxRec(kind, PageBox{SizeType{w, h}, PointType{x, y}})
+}
+
+// SetPageBoxRec is SetPageBox with a PageBox.
+func (d *Document) SetPageBoxRec(kind string, b PageBox) {
+	key := map[string]name{"trim": "TrimBox", "bleed": "BleedBox", "art": "ArtBox", "crop": "CropBox"}[strings.TrimSuffix(strings.ToLower(kind), "box")]
+	if key == "" {
+		d.SetErrorf("pdfkern: the page box %q is not known", kind)
+		return
+	}
+	if d.inTemplate {
+		d.SetErrorf("pdfkern: a template cannot set a page box")
+		return
+	}
+	box := array{b.X * d.k, b.Y * d.k, (b.X + b.Wd) * d.k, (b.Y + b.Ht) * d.k}
+	if d.boxes == nil {
+		d.boxes = map[name]array{}
+	}
+	d.boxes[key] = box
+	if d.page != nil {
+		if d.page.boxes == nil {
+			d.page.boxes = map[name]array{}
+		}
+		d.page.boxes[key] = box
+	}
+}
 
 // GetMargins is the left, top, right and bottom margin.
 func (d *Document) GetMargins() (left, top, right, bottom float64) {
@@ -359,6 +502,15 @@ func (d *Document) SetXY(x, y float64) {
 	d.SetX(x)
 }
 
+// SetHomeXY moves the position to the top-left margins.
+func (d *Document) SetHomeXY() { d.x, d.y = d.left, d.top }
+
+// GetConversionRatio is the number of points in a unit of the document.
+func (d *Document) GetConversionRatio() float64 { return d.k }
+
+// PointToUnitConvert is PointConvert.
+func (d *Document) PointToUnitConvert(points float64) float64 { return points / d.k }
+
 // PointConvert is a length in points in the unit of the document.
 func (d *Document) PointConvert(points float64) float64 { return points / d.k }
 
@@ -394,6 +546,9 @@ func (d *Document) setInfo(key name, value string) {
 // the same content are equal byte for byte, unless they are protected.
 func (d *Document) SetCreationDate(date time.Time) { d.created = date }
 
+// SetModificationDate sets the date of the last change.
+func (d *Document) SetModificationDate(date time.Time) { d.modified = date }
+
 // SetCompression turns the compression of the pages and fonts on, as it is from the start, or off.
 func (d *Document) SetCompression(compress bool) { d.plain = !compress }
 
@@ -416,16 +571,23 @@ func (d *Document) resource(v any) string {
 	if d.ids[v] == 0 {
 		d.ids[v] = len(d.ids) + 1
 	}
-	prefix := map[bool]string{true: "F", false: "X"}[isFont(v)]
-	if _, ok := v.(alphaState); ok {
+	prefix := "X"
+	switch v.(type) {
+	case *font:
+		prefix = "F"
+	case alphaState:
 		prefix = "G"
+	case gradient:
+		prefix = "S"
+	case *spotColor:
+		prefix = "C"
+	case *layer:
+		prefix = "L"
 	}
 	id := fmt.Sprintf("%s%d", prefix, d.ids[v])
 	d.page.resources[id] = v
 	return id
 }
-
-func isFont(v any) bool { _, ok := v.(*font); return ok }
 
 // putf adds to the page. %n is a number, %s a text and %d an integer.
 func (d *Document) putf(format string, args ...any) {

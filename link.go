@@ -9,6 +9,7 @@ type pageLink struct {
 	box    array
 	target int // a number of AddLink, or 0
 	url    string
+	file   *Attachment
 }
 
 type bookmark struct {
@@ -20,7 +21,7 @@ type bookmark struct {
 // target is a place of a page. A page of -1 is the current one, and a y of -1 the current one too.
 func (d *Document) target(y float64, page int) linkTarget {
 	if page == -1 {
-		page = len(d.pages)
+		page = d.number
 	}
 	if y == -1 {
 		y = d.y
@@ -61,14 +62,22 @@ func (d *Document) addLink(x, y, w, h float64, link int, url string) {
 		d.SetErrorf("pdfkern: the link %d does not exist", link)
 		return
 	}
-	box := array{x * d.k, (d.h - y - h) * d.k, (x + w) * d.k, (d.h - y) * d.k}
-	d.page.links = append(d.page.links, pageLink{box, link, url})
+	d.page.links = append(d.page.links, pageLink{box: d.box(x, y, w, h), target: link, url: url})
+}
+
+// box is a rectangle of the page in points.
+func (d *Document) box(x, y, w, h float64) array {
+	return array{x * d.k, (d.h - y - h) * d.k, (x + w) * d.k, (d.h - y) * d.k}
 }
 
 // Bookmark adds an entry to the outline of the document. It goes to a y of the current page, or to the current y with
 // -1. The level starts at 0, and is at most one more than the one before.
 func (d *Document) Bookmark(txt string, level int, y float64) {
 	if !d.onPage("a bookmark") {
+		return
+	}
+	if d.inTemplate {
+		d.SetErrorf("pdfkern: a template cannot have a bookmark")
 		return
 	}
 	last := -1

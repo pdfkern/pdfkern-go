@@ -157,6 +157,12 @@ func (w *writer) resource(v any) (ref, error) {
 		if r, err = v.write(w); err != nil {
 			return 0, fmt.Errorf("pdfkern: import a page: %w", err)
 		}
+	case gradient:
+		r = v.write(w)
+	case *spotColor:
+		r = v.write(w)
+	case *layer:
+		r = v.write(w)
 	case alphaState:
 		r = w.add(dict{"Type": name("ExtGState"), "ca": v.value, "CA": v.value, "BM": name(v.blend)})
 	}
@@ -169,11 +175,21 @@ func (d *Document) Close() {
 	if d.closed || d.err != nil {
 		return
 	}
+	if d.inTemplate {
+		d.SetErrorf("pdfkern: a template cannot finish the document")
+		return
+	}
 	if len(d.pages) == 0 {
 		d.AddPage()
 	}
+	d.last = true
 	d.endPage()
 	d.closed = true
+}
+
+// OutputAndClose writes the document and closes out.
+func (d *Document) OutputAndClose(out io.WriteCloser) error {
+	return errors.Join(d.Output(out), out.Close())
 }
 
 // OutputFileAndClose writes the document to a file.
@@ -195,6 +211,9 @@ func (d *Document) Output(out io.Writer) error {
 	}
 	w := &writer{out: bufio.NewWriterSize(out, 64<<10), plain: d.plain, done: map[any]ref{}}
 	info := dict{"CreationDate": str(pdfDate(d.created))}
+	if !d.modified.IsZero() {
+		info["ModDate"] = str(pdfDate(d.modified))
+	}
 	for k, v := range d.info {
 		info[k] = v
 	}
@@ -244,6 +263,35 @@ func pdfDate(t time.Time) string {
 	return "D:" + t.UTC().Format("20060102150405") + "Z"
 }
 
+// finish is the content of a page with the number of pages in its place.
+func (d *Document) finish(p *page) []byte {
+	content := p.content
+	if d.alias != "" {
+		for _, f := range d.allFonts {
+			content = bytes.ReplaceAll(content, []byte(aliasMark(f)), []byte(f.digits(len(d.pages))))
+		}
+	}
+	return content
+}
+
+// resources writes what a page draws with.
+func (w *writer) resources(p *page) (dict, error) {
+	resources := dict{}
+	for _, id := range slices.Sorted(maps.Keys(p.resources)) {
+		r, err := w.resource(p.resources[id])
+		if err != nil {
+			return nil, err
+		}
+		kind := map[byte]name{'F': "Font", 'X': "XObject", 'G': "ExtGState", 'S': "Shading", 'C': "ColorSpace",
+			'L': "Properties"}[id[0]]
+		if resources[kind] == nil {
+			resources[kind] = dict{}
+		}
+		resources[kind].(dict)[name(id)] = r
+	}
+	return resources, nil
+}
+
 // writePages writes the pages and all that they use, and returns the catalog.
 func (d *Document) writePages(w *writer) (ref, error) {
 	parent := w.alloc()
@@ -254,27 +302,16 @@ func (d *Document) writePages(w *writer) (ref, error) {
 		kids[i] = pages[i]
 	}
 	for i, p := range d.pages {
-		content := p.content
-		if d.alias != "" {
-			for _, f := range d.allFonts {
-				content = bytes.ReplaceAll(content, []byte(aliasMark(f)), []byte(f.digits(len(pages))))
-			}
-		}
-		resources := dict{}
-		for _, id := range slices.Sorted(maps.Keys(p.resources)) {
-			r, err := w.resource(p.resources[id])
-			if err != nil {
-				return 0, err
-			}
-			kind := map[byte]name{'F': "Font", 'X': "XObject", 'G': "ExtGState"}[id[0]]
-			if resources[kind] == nil {
-				resources[kind] = dict{}
-			}
-			resources[kind].(dict)[name(id)] = r
+		resources, err := w.resources(p)
+		if err != nil {
+			return 0, err
 		}
 		o := dict{"Type": name("Page"), "Parent": parent, "MediaBox": array{0, 0, p.w, p.h}, "Resources": resources,
-			"Contents": w.addStream(dict{}, content)}
-		if links := d.writeLinks(p, pages); links != nil {
+			"Contents": w.addStream(dict{}, d.finish(p))}
+		for box, v := range p.boxes {
+			o[box] = v
+		}
+		if links := d.writeLinks(w, p, pages); links != nil {
 			o["Annots"] = links
 		}
 		w.put(pages[i], o)
@@ -287,12 +324,22 @@ func (d *Document) writePages(w *writer) (ref, error) {
 	if len(d.bookmarks) > 0 {
 		catalog["Outlines"], catalog["PageMode"] = d.writeBookmarks(w, pages), name("UseOutlines")
 	}
+	if err := d.writeExtras(w, catalog, pages[0]); err != nil {
+		return 0, err
+	}
 	return w.add(catalog), nil
 }
 
-func (d *Document) writeLinks(p *page, pages []ref) array {
+func (d *Document) writeLinks(w *writer, p *page, pages []ref) array {
 	var list array
 	for _, l := range p.links {
+		if l.file != nil {
+			look := w.addStream(dict{"Type": name("XObject"), "Subtype": name("Form"), "BBox": l.box}, nil) // nothing
+			list = append(list, dict{"Type": name("Annot"), "Subtype": name("FileAttachment"), "Rect": l.box,
+				"Border": array{0, 0, 0}, "F": 4, "Contents": textString(l.file.Description),
+				"T": textString(l.file.Filename), "AP": dict{"N": look}, "FS": l.file.write(w)})
+			continue
+		}
 		a := dict{"Type": name("Annot"), "Subtype": name("Link"), "Rect": l.box, "Border": array{0, 0, 0}, "F": 4}
 		if l.url != "" {
 			a["A"] = dict{"S": name("URI"), "URI": str(l.url)}

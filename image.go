@@ -55,8 +55,8 @@ type ImageOptions struct {
 	AllowNegativePosition bool
 }
 
-// RegisterImage reads an image file. A file is read once, and files with the same content are stored once.
-func (d *Document) RegisterImage(file string) *ImageInfo {
+// RegisterImage reads an image file. tp is not needed: the content tells the type. A file is read once, and files with the same content are stored once.
+func (d *Document) RegisterImage(file, tp string) *ImageInfo {
 	if d.err != nil {
 		return nil
 	}
@@ -87,6 +87,16 @@ func (d *Document) RegisterImageOptionsReader(name string, _ ImageOptions, r io.
 	return d.registerImage(name, data)
 }
 
+// RegisterImageOptions is RegisterImage with options.
+func (d *Document) RegisterImageOptions(file string, options ImageOptions) *ImageInfo {
+	return d.RegisterImage(file, options.ImageType)
+}
+
+// RegisterImageReader is RegisterImageOptionsReader without options.
+func (d *Document) RegisterImageReader(name, tp string, r io.Reader) *ImageInfo {
+	return d.RegisterImageOptionsReader(name, ImageOptions{ImageType: tp}, r)
+}
+
 func (d *Document) registerImage(name string, data []byte) *ImageInfo {
 	sum := sha256.Sum256(data)
 	pic := d.pictures[sum]
@@ -112,7 +122,7 @@ func (d *Document) GetImageInfo(name string) *ImageInfo { return d.images[name] 
 // the current position. With flow, the image is at the current y, breaks the page when it does not fit, and moves the
 // position below it. link is a number of AddLink or 0, and linkStr a web address or empty.
 func (d *Document) ImageOptions(file string, x, y, w, h float64, flow bool, options ImageOptions, link int, linkStr string) {
-	info := d.RegisterImage(file)
+	info := d.RegisterImage(file, "")
 	if d.err != nil || !d.onPage("an image") {
 		return
 	}

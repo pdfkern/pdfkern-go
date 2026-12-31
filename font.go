@@ -146,6 +146,12 @@ func (d *Document) SetFontStyle(style string) { d.SetFont(d.family, style, 0) }
 // SetFontSize changes the size, in points.
 func (d *Document) SetFontSize(size float64) { d.fontSize = size }
 
+// SetFontUnitSize changes the size, in the unit of the document.
+func (d *Document) SetFontUnitSize(size float64) { d.fontSize = size * d.k }
+
+// SetFontLocation sets the folder of AddUTF8Font.
+func (d *Document) SetFontLocation(dir string) { d.fontDir = dir }
+
 // GetFontFamily is the family of the current font, as SetFont got it.
 func (d *Document) GetFontFamily() string { return d.family }
 
@@ -162,6 +168,7 @@ type char struct {
 	code  int
 	width int // how far the pen moves, in 1/1000 of the size
 	count int // the width that alignment and line breaks use
+	kern  int // the space before it, mostly negative
 	at    int // where it starts in the text
 
 	alias  bool // the number of pages

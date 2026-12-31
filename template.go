@@ -3,6 +3,7 @@ package pdfkern
 import (
 	"bytes"
 	"fmt"
+	"math"
 )
 
 type importKey struct {
@@ -10,11 +11,59 @@ type importKey struct {
 	page   int
 }
 
-// Template is a page of an existing PDF file. UseTemplate draws it.
+// Template is a page of an existing PDF file, or a drawing of CreateTemplate. UseTemplate draws it.
 type Template struct {
 	source *Source
-	page   sourcePage
+	page   sourcePage // of a drawing only the box
 	k      float64
+
+	drawn *page // of CreateTemplate
+	owner *Document
+}
+
+// Tpl is the document in the function of CreateTemplate.
+type Tpl struct{ *Document }
+
+// CreateTemplate makes a drawing of the size of the page, which UseTemplate can draw many times. It is stored once. In
+// the function, all that draws goes to the template. It cannot start pages or set bookmarks and page boxes, and its links
+// are lost. What the function sets, such as colours and margins, ends with it. Unless it calls SetAlpha, the drawing has
+// the transparency of the moment of UseTemplate.
+func (d *Document) CreateTemplate(draw func(*Tpl)) *Template {
+	return d.CreateTemplateCustom(PointType{}, SizeType{d.w, d.h}, draw)
+}
+
+// CreateTemplateCustom is CreateTemplate for a part of the page: the rectangle of a size with its top-left corner at a
+// point. What is drawn outside of it is cut off.
+func (d *Document) CreateTemplateCustom(corner PointType, size SizeType, draw func(*Tpl)) *Template {
+	if d.err != nil {
+		return nil
+	}
+	if d.closed || !(size.Wd > 0 && size.Ht > 0) || math.IsInf(size.Wd+size.Ht, 0) {
+		d.SetErrorf("pdfkern: a template of %v x %v is not possible", size.Wd, size.Ht)
+		return nil
+	}
+	saved, setup, onto, layer, nested, inside := d.state, d.setup, d.page, d.layer, d.nested, d.inTemplate
+	drawn := &page{resources: map[string]any{}}
+	d.page, d.layer, d.nested, d.inTemplate = drawn, nil, 0, true
+	d.w, d.h, d.x, d.y = corner.X+size.Wd, corner.Y+size.Ht, d.left, d.top
+	d.alpha = alphaState{} // that of UseTemplate
+	d.putState()
+	draw(&Tpl{d})
+	d.EndLayer()
+	if d.nested != 0 {
+		d.SetErrorf("pdfkern: a template does not end its clipping or transformation")
+	}
+	d.state, d.setup, d.page, d.layer, d.nested, d.inTemplate = saved, setup, onto, layer, nested, inside
+	if d.err != nil {
+		return nil
+	}
+	box := [4]float64{corner.X * d.k, 0, (corner.X + size.Wd) * d.k, size.Ht * d.k}
+	return &Template{page: sourcePage{box: box}, k: d.k, drawn: drawn, owner: d}
+}
+
+// UseTemplateScaled is UseTemplate with a point and a size.
+func (d *Document) UseTemplateScaled(t *Template, corner PointType, size SizeType) {
+	d.UseTemplate(t, corner.X, corner.Y, size.Wd, size.Ht)
 }
 
 // Size is the size of the page as a viewer shows it.
@@ -36,7 +85,7 @@ func (d *Document) ImportPage(source *Source, page int) (*Template, error) {
 	}
 	key := importKey{source, page}
 	if d.imports[key] == nil {
-		d.imports[key] = &Template{source, source.pages[page-1], d.k}
+		d.imports[key] = &Template{source: source, page: source.pages[page-1], k: d.k}
 	}
 	return d.imports[key], nil
 }
@@ -58,7 +107,7 @@ func (d *Document) ImportPageFromFile(path string, page int) (*Template, error) 
 	return t, nil
 }
 
-// UseTemplate draws a page of ImportPage with its top-left corner at (x, y). Without a width and a height it keeps its
+// UseTemplate draws a page of ImportPage or a drawing of CreateTemplate with its top-left corner at (x, y). Without a width and a height it keeps its
 // size; when only one is 0, it follows from the other.
 func (d *Document) UseTemplate(t *Template, x, y, w, h float64) {
 	if !d.onPage("a template") {
@@ -66,6 +115,10 @@ func (d *Document) UseTemplate(t *Template, x, y, w, h float64) {
 	}
 	if t == nil {
 		d.SetErrorf("pdfkern: the template is nil")
+		return
+	}
+	if t.drawn != nil && t.owner != d {
+		d.SetErrorf("pdfkern: the template belongs to another document")
 		return
 	}
 	width, height := t.Size()
@@ -94,6 +147,14 @@ func (t *Template) write(w *writer) (ref, error) {
 		matrix = array{0, 1, -1, 0, b[3], -b[0]}
 	}
 	form := dict{"Type": name("XObject"), "Subtype": name("Form"), "BBox": array{b[0], b[1], b[2], b[3]}, "Matrix": matrix}
+	if t.drawn != nil {
+		resources, err := w.resources(t.drawn)
+		if err != nil {
+			return 0, err
+		}
+		form["Resources"] = resources
+		return w.addStream(form, t.owner.finish(t.drawn)), nil
+	}
 	if t.page.resources != nil {
 		form["Resources"] = w.copy(t.source, t.page.resources)
 	} else {

@@ -2,6 +2,7 @@ package pdfkern
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,13 +13,41 @@ func (d *Document) chars(txt string) []char { return d.visual(d.logical(txt)) }
 
 func widthOf(list []char) (sum int) {
 	for _, c := range list {
-		sum += c.count
+		sum += c.kern + c.count
 	}
 	return sum
 }
 
 // units is a width in 1/1000 of the font size in the unit of the document.
 func (d *Document) units(width int) float64 { return float64(width) * d.fontSize / 1000 / d.k }
+
+// wordGap is the word spacing in 1/1000 of the font size.
+func (d *Document) wordGap() int {
+	if d.wordSpacing == 0 || d.fontSize == 0 {
+		return 0
+	}
+	return int(math.Round(d.wordSpacing * d.k * 1000 / d.fontSize))
+}
+
+// SetWordSpacing makes every space wider by a length, or narrower when it is negative. 0 ends it.
+func (d *Document) SetWordSpacing(space float64) { d.wordSpacing = space }
+
+// SetUnderlineThickness makes the underline thicker than the font says: 2 is twice as thick, and 1 the usual one.
+func (d *Document) SetUnderlineThickness(times float64) { d.underline = times }
+
+// SetTextRenderingMode sets how letters are drawn: 0 fills them, 1 draws their line with the draw colour, 2 does both
+// and 3 draws nothing, so that the text can only be searched. Use ClipText for the modes that clip.
+func (d *Document) SetTextRenderingMode(mode int) {
+	if mode < 0 || mode > 3 {
+		d.SetErrorf("pdfkern: the text rendering mode %d is not one of 0 to 3", mode)
+		return
+	}
+	d.textMode = mode
+}
+
+// SetKerning turns kerning off, or on again. Kerning moves letters such as "AV" closer together, as the TrueType font
+// says. It is on from the start, but off with SetTFPDFCompat. The standard fonts have none.
+func (d *Document) SetKerning(on bool) { d.noKerning = !on }
 
 // hasFont reports that a text can be drawn or measured.
 func (d *Document) hasFont() bool {
@@ -47,12 +76,16 @@ func (d *Document) AliasNbPages(alias string) {
 
 // show draws txt with its baseline starting at (x, y). gap is added after every space, in 1/1000 of the font size.
 func (d *Document) show(x, y float64, txt string, gap float64) {
-	color := d.text != d.fill
+	color := d.text != d.fill && d.textMode < 4 // Q would end the clipping of the letters
 	if color {
 		d.putf("q ")
 		d.putColor(d.text, "rg")
 	}
 	d.putf("BT %n %n Td", x*d.k, (d.h-y)*d.k)
+	if d.textMode != 0 {
+		d.putf(" %d Tr", d.textMode)
+	}
+	gap += float64(d.wordGap())
 	total := 0.0
 	for list := d.chars(txt); len(list) > 0; {
 		f, n := list[0].font, 0
@@ -72,7 +105,10 @@ func (d *Document) show(x, y float64, txt string, gap float64) {
 		}
 		d.putf(" /%s %n Tf [<", d.resource(f), d.fontSize)
 		for _, c := range list[:n] {
-			total += float64(c.width)
+			total += float64(c.width + c.kern)
+			if c.kern != 0 {
+				d.putf("> %d <", -c.kern)
+			}
 			if c.placed {
 				d.putf(">] TJ %n Ts [%d <", float64(c.dy)*d.fontSize/1000, -c.dx)
 			}
@@ -95,20 +131,25 @@ func (d *Document) show(x, y float64, txt string, gap float64) {
 		d.putf(">] TJ")
 		list = list[n:]
 	}
+	if d.textMode != 0 {
+		d.putf(" 0 Tr")
+	}
 	d.putf(" ET\n")
 	thick, under := 50, -100
 	if d.font.ttf != nil {
 		thick, under = d.font.ttf.underSize, d.font.ttf.underAt
 	}
-	line := func(at int) {
+	line := func(at int, times float64) {
 		size := d.fontSize / 1000
-		d.putf("%n %n %n %n re f\n", x*d.k, (d.h-y)*d.k+float64(at)*size, total*size, -float64(thick)*size)
+		d.putf("%n %n %n %n re f\n", x*d.k, (d.h-y)*d.k+float64(at)*size, total*size, -float64(thick)*times*size)
 	}
-	if strings.Contains(d.style, "U") {
-		line(under)
-	}
-	if strings.Contains(d.style, "S") {
-		line(300)
+	if d.textMode < 3 {
+		if strings.Contains(d.style, "U") {
+			line(under, d.underline)
+		}
+		if strings.Contains(d.style, "S") {
+			line(300, 1)
+		}
 	}
 	if color {
 		d.putf("Q\n")
@@ -287,6 +328,9 @@ func (d *Document) lines(txt string, first, rest float64) []line {
 				end, next, after = c.at, c.at, i
 			}
 			width += c.count
+			if i > begin {
+				width += c.kern
+			}
 			before = r
 			if float64(width) <= limit {
 				i++
@@ -404,4 +448,55 @@ func (d *Document) Ln(h float64) {
 		h = d.lastHeight
 	}
 	d.x, d.y = d.left, d.y+h
+}
+
+// Cellf is Cell with a formatted text.
+func (d *Document) Cellf(w, h float64, format string, args ...any) {
+	d.Cell(w, h, fmt.Sprintf(format, args...))
+}
+
+// Writef is Write with a formatted text.
+func (d *Document) Writef(h float64, format string, args ...any) {
+	d.Write(h, fmt.Sprintf(format, args...))
+}
+
+// SubWrite is Write in another font size, and higher by an offset, both in points: a small text above or below the line.
+func (d *Document) SubWrite(h float64, txt string, size, offset float64, link int, linkStr string) {
+	if d.err != nil {
+		return
+	}
+	old := d.fontSize
+	up := (size-old)/d.k*0.3 + offset/d.k
+	d.fontSize = size
+	d.y -= up
+	d.write(h, txt, link, linkStr)
+	d.y += up
+	d.fontSize = old
+}
+
+// WriteAligned writes a text in lines of a width from the left margin on, with "L", "C" or "R". A width of 0 goes to the
+// right margin. Then the position is at the end of the text.
+func (d *Document) WriteAligned(width, h float64, txt, align string) {
+	if !d.onPage("a text") || !d.hasFont() {
+		return
+	}
+	if width == 0 {
+		width = d.w - d.left - d.right
+	}
+	room := width - 2*d.cellMargin
+	for i, l := range d.lines(strings.TrimRight(txt, "\r\n"), room, room) {
+		if i > 0 {
+			d.y += h
+		}
+		d.x = d.left
+		free := width - d.GetStringWidth(l.text) - 2*d.cellMargin
+		d.CellFormat(width, h, l.mark+l.text, "", 0, align, false, 0, "")
+		switch strings.ToUpper(align) {
+		case "R":
+		case "C":
+			d.x -= free / 2
+		default:
+			d.x -= free
+		}
+	}
 }

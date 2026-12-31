@@ -239,7 +239,7 @@ func TestDrawing(t *testing.T) {
 	d.SetAlpha(0.5, "")
 	d.Rect(10, 150, 40, 40, "F")
 	d.SetAlpha(1, "")
-	d.RoundedRect(100, 150, 40, 40, 20, "F")
+	d.RoundedRect(100, 150, 40, 40, 20, "1234", "F")
 	d.Polygon([]PointType{{150, 150}, {190, 150}, {190, 190}}, "F")
 	img := render(t, output(t, d))
 	white, blue := color.RGBA{255, 255, 255, 255}, color.RGBA{0, 0, 255, 255}
