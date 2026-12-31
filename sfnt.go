@@ -454,13 +454,95 @@ func (f *trueType) attach(list []table, on, mark int) (x, y int, ok bool) {
 	return 0, 0, false
 }
 
+// lines are the boxes (left, bottom, right, top) of the closed lines of a glyph that is not a composite one.
+func lines(outline table) [][4]int {
+	count := max(0, outline.i16(0))
+	points := outline.u16(10+2*count-2) + 1
+	at := 10 + 2*count + 2 + outline.u16(10+2*count)      // after the hinting
+	if count == 0 || points > 4000 || at > len(outline) { // so many are not a letter, and take long
+		return nil
+	}
+	flags := make([]int, 0, points)
+	for len(flags) < points && at < len(outline) {
+		flag, times := int(outline[at]), 1
+		if at++; flag&8 != 0 && at < len(outline) {
+			times += int(outline[at])
+			at++
+		}
+		for range times {
+			flags = append(flags, flag)
+		}
+	}
+	if len(flags) != points {
+		return nil
+	}
+	read := func(short, same int) []int { // the numbers of one direction
+		list, v := make([]int, points), 0
+		for i, flag := range flags {
+			switch {
+			case flag&short != 0 && at < len(outline):
+				if flag&same != 0 {
+					v += int(outline[at])
+				} else {
+					v -= int(outline[at])
+				}
+				at++
+			case flag&(short|same) == 0:
+				v += outline.i16(at)
+				at += 2
+			}
+			list[i] = v
+		}
+		return list
+	}
+	xs := read(2, 16)
+	ys := read(4, 32)
+	var boxes [][4]int
+	for i, from := 0, 0; i < count; i++ {
+		to := outline.u16(10+2*i) + 1
+		if to <= from || to > points {
+			return nil
+		}
+		x, y := xs[from:to], ys[from:to]
+		boxes = append(boxes, [4]int{slices.Min(x), slices.Min(y), slices.Max(x), slices.Max(y)})
+		from = to
+	}
+	return boxes
+}
+
+// moved is how far box is from the one of list with the same size, give or take less than limit.
+func moved(box [4]int, list [][4]int, limit int) (x, y int, ok bool) {
+	for _, b := range list {
+		wide, high := b[2]-b[0]-box[2]+box[0], b[3]-b[1]-box[3]+box[1]
+		if off := max(wide, -wide, high, -high); off < limit {
+			limit, x, y, ok = off, b[0]-box[0], b[1]-box[1], true
+		}
+	}
+	return x, y, ok
+}
+
 // placeIn is how far the origin of a mark is from that of the letter it is on, as in the glyph both that draws the two.
 func (f *trueType) placeIn(both, letter, mark int) (x, y int, ok bool) {
 	list, own := parts(f.outline(both)), f.outline(mark)
+	if both == 0 || len(own) == 0 {
+		return 0, 0, false
+	}
+	if list == nil { // one drawing: the mark and the letter are the lines in it that have their size
+		drawing, limit := lines(f.outline(both)), (own.i16(6)-own.i16(2))/4
+		x, y, ok = moved([4]int{own.i16(2), own.i16(4), own.i16(6), own.i16(8)}, drawing, limit)
+		var body [4]int
+		for _, box := range lines(f.outline(letter)) {
+			if (box[2]-box[0])*(box[3]-box[1]) > (body[2]-body[0])*(body[3]-body[1]) {
+				body = box
+			}
+		}
+		dx, dy, _ := moved(body, drawing, limit) // a narrow letter makes room for the mark
+		return f.scale(x - dx), f.scale(y - dy), ok
+	}
 	if len(list) == 2 && list[1].glyph == letter {
 		slices.Reverse(list)
 	}
-	if len(list) != 2 || list[0].glyph != letter || !list[0].moved || !list[1].moved || len(own) == 0 {
+	if len(list) != 2 || list[0].glyph != letter || !list[0].moved || !list[1].moved {
 		return 0, 0, false
 	}
 	drawn := f.outline(list[1].glyph) // often another glyph that looks the same

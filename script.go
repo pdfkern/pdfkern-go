@@ -17,11 +17,7 @@ const (
 	lam         = '\u0644'
 	saraAm      = '\u0E33'
 	nikhahit    = '\u0E4D'
-	shin        = '\u05E9'
 )
-
-// shinWith has the character that is a shin with its dot, on the right or on the left.
-var shinWith = map[rune]rune{'\u05C1': '\uFB2A', '\u05C2': '\uFB2B'}
 
 // isControl reports the invisible characters that only direct the layout.
 func isControl(r rune) bool {
@@ -239,8 +235,8 @@ func placeMarks(list []char) {
 				break
 			}
 		}
-		if both := shinWith[c.r]; !ok && both != 0 && list[base].r == shin {
-			x, y, ok = c.font.ttf.placeIn(c.font.ttf.glyph(both), list[base].code, c.code)
+		if !ok {
+			x, y, ok = placeHebrew(list[base], *c)
 		}
 		if !ok && c.width == 0 && isRightToLeft(list[base].r) { // the font drew it from the start of the letter
 			x, y, ok = 0, 0, true
@@ -250,6 +246,51 @@ func placeMarks(list []char) {
 			c.width, c.count = 0, 0
 		}
 	}
+}
+
+// placeHebrew is where a dot or a vowel belongs on a Hebrew letter, for a font that does not tell it. The font can have a
+// glyph for the two. Else the place is that of the fonts that do tell it, such as Noto Sans Hebrew.
+func placeHebrew(letter, mark char) (x, y int, ok bool) {
+	const dalet, vav, lamed, resh, shin = 'ד', 'ו', 'ל', 'ר', 'ש'
+	const holam, holamForVav, dagesh, shinDot, sinDot, shortQamats = 0x5B9, 0x5BA, 0x5BC, 0x5C1, 0x5C2, 0x5C7
+	f, both := mark.font.ttf, rune(0)
+	switch {
+	case mark.r == shinDot && letter.r == shin:
+		both = 0xFB2A
+	case mark.r == sinDot && letter.r == shin:
+		both = 0xFB2B
+	case mark.r == holam && letter.r == vav:
+		both = 0xFB4B
+	case mark.r == dagesh && letter.r >= 'א' && letter.r <= 'ת':
+		both = 0xFB30 + letter.r - 'א'
+	}
+	if both != 0 {
+		if x, y, ok = f.placeIn(f.glyph(both), letter.code, mark.code); ok {
+			return x, y, true
+		}
+	}
+	on, own := f.outline(letter.code), f.outline(mark.code)
+	if !(letter.r >= 'א' && letter.r <= 0x5F2 || letter.r >= 0xFB1D && letter.r <= 0xFB4F) || len(on) == 0 || len(own) == 0 {
+		return 0, 0, false
+	}
+	middle := (own.i16(2) + own.i16(6)) / 2
+	switch {
+	case mark.r == holam || mark.r == holamForVav: // over the left edge
+		x = f.scale(on.i16(2) - middle)
+		if letter.r == lamed { // which is high there
+			x -= 70
+		}
+	case mark.r >= 0x5B0 && mark.r <= dagesh || mark.r == shortQamats: // in the middle
+		x = f.scale((on.i16(2)+on.i16(6))/2 - middle)
+		if mark.r != dagesh && letter.r == dalet { // under the stem
+			x += 100
+		} else if mark.r != dagesh && letter.r == resh {
+			x += 165
+		}
+	default:
+		return 0, 0, false
+	}
+	return x, 0, true
 }
 
 // visual is the list in the order of drawing, from left to right.

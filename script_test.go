@@ -2,6 +2,7 @@ package pdfkern
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -219,5 +220,108 @@ func TestAHebrewMarkWithoutAnAnchorIsOnItsLetter(t *testing.T) {
 	// A letter that is written from left to right keeps such a mark after it.
 	if list := d.logical("a\u05C1"); list[len(list)-1].placed {
 		t.Error("the mark after a Latin letter is moved")
+	}
+}
+
+// Without an anchor the vowels are under the middle of the letter, or its stem, and the holam is over its left edge.
+func TestHebrewVowelsWithoutAnAnchor(t *testing.T) {
+	d := newTest(t)
+	f := d.font.ttf
+	for _, c := range []struct {
+		letter, mark rune
+		edge         bool
+		more         int
+	}{
+		{'ב', 'ָ', false, 0}, {'ד', 'ָ', false, 100}, {'ר', 'ְ', false, 165}, {'ח', 'ּ', false, 0},
+		{'ב', 'ֹ', true, 0}, {'ל', 'ֹ', true, -70},
+	} {
+		letter, mark := d.char(c.letter), d.char(c.mark)
+		on, own := f.outline(letter.code), f.outline(mark.code)
+		want := on.i16(2) + on.i16(6)
+		if c.edge {
+			want = 2 * on.i16(2)
+		}
+		x, y, ok := placeHebrew(letter, mark)
+		got := x + f.scale((own.i16(2)+own.i16(6))/2)
+		if off := got - f.scale(want/2) - c.more; !ok || y != 0 || off < -1 || off > 1 {
+			t.Errorf("%c on %c is at %d, %d, that is %d off", c.mark, c.letter, x, y, off)
+		}
+	}
+	bet := d.logical("ב\u05B9") // the same in a text
+	if x, _, _ := placeHebrew(bet[0], d.char('\u05B9')); !bet[1].placed || bet[0].width+bet[1].dx != x {
+		t.Errorf("the holam is %d from the end of its letter", bet[1].dx)
+	}
+	for _, letter := range []rune{'a', 'ب'} {
+		if _, _, ok := placeHebrew(d.char(letter), d.char('ָ')); ok {
+			t.Errorf("a Hebrew vowel has a place on %c", letter)
+		}
+	}
+}
+
+func TestTheLinesOfAGlyph(t *testing.T) {
+	f := newTest(t).font.ttf
+	simple, same := 0, 0
+	for g := range f.glyphs {
+		o := f.outline(g)
+		if o.i16(0) <= 0 {
+			continue
+		}
+		simple++
+		all := [4]int{math.MaxInt, math.MaxInt, math.MinInt, math.MinInt}
+		for _, box := range lines(o) {
+			all = [4]int{min(all[0], box[0]), min(all[1], box[1]), max(all[2], box[2]), max(all[3], box[3])}
+		}
+		want := [4]int{o.i16(2), o.i16(4), o.i16(6), o.i16(8)}
+		if all == want {
+			same++
+		} else if all[0] > want[0]+2 || all[1] > want[1]+2 || all[2] < want[2]-2 || all[3] < want[3]-2 { // the font rounds, and a curve can stay inside its points
+			t.Fatalf("glyph %d has the box %v, want %v", g, all, want)
+		}
+	}
+	if simple < 1000 || same < simple*9/10 {
+		t.Errorf("%d of %d boxes are right", same, simple)
+	}
+	// A damaged glyph that claims 65536 points, all with one flag that repeats, is not read.
+	if o := append(table{0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0}, bytes.Repeat([]byte{0x39, 0xFF}, 256)...); lines(o) != nil {
+		t.Error("a glyph with too many points is read")
+	}
+	// The dot of an exclamation mark is a line of the size of a full stop.
+	x, y, ok := f.placeIn(f.glyph('!'), 0, f.glyph('.'))
+	if stop, mark := f.outline(f.glyph('.')), f.outline(f.glyph('!')); !ok || y != 0 || x != f.scale(mark.i16(2)-stop.i16(2)) {
+		t.Errorf("the dot is at %d, %d", x, y)
+	}
+}
+
+// In a glyph that is one drawing of a vav and its dagesh, the vav can stand further to the right than on its own.
+func TestALetterMakesRoomForItsMark(t *testing.T) {
+	f := &trueType{tables: map[string]table{}, unitsPer: 1000, glyphs: 4}
+	var glyf, loca []byte
+	word := func(b []byte, v ...int) []byte {
+		for _, v := range v {
+			b = append(b, byte(v>>8), byte(v))
+		}
+		return b
+	}
+	for _, boxes := range [][][4]int{{}, {{100, 0, 180, 500}}, {{10, 200, 60, 250}}, {{140, 0, 220, 500}, {50, 230, 100, 280}}} {
+		loca = word(loca, len(glyf)/2)
+		if len(boxes) == 0 {
+			continue
+		}
+		glyf = word(glyf, len(boxes), boxes[0][0], boxes[0][1], boxes[0][2], boxes[0][3])
+		var xs, ys []byte
+		x, y := 0, 0
+		for i, b := range boxes {
+			glyf = word(glyf, 4*i+3)
+			for _, p := range [][2]int{{b[0], b[1]}, {b[2], b[1]}, {b[2], b[3]}, {b[0], b[3]}} {
+				xs, ys = word(xs, p[0]-x), word(ys, p[1]-y)
+				x, y = p[0], p[1]
+			}
+		}
+		glyf = append(word(glyf, 0), 9, byte(4*len(boxes)-1)) // one flag for all the points
+		glyf = append(append(glyf, xs...), ys...)
+	}
+	f.tables["glyf"], f.tables["loca"] = glyf, word(loca, len(glyf)/2)
+	if x, y, ok := f.placeIn(3, 1, 2); !ok || x != 0 || y != 30 {
+		t.Errorf("the mark is at %d, %d, want 0, 30", x, y)
 	}
 }

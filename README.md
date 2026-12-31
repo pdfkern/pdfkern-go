@@ -54,7 +54,7 @@ next page as a whole when it fits there, and is cut between two lines when it is
 | | |
 | --- | --- |
 | Text | `Text`, `Cell`, `MultiCell`, `Write`, kerning, justified text, underline, strike out, small text above or below the line, the number of pages |
-| Other scripts | Arabic letters are joined, Hebrew and Arabic run from right to left, also mixed with English; Thai, Hebrew and Arabic marks are placed by the font |
+| Other scripts | Arabic letters are joined, Hebrew and Arabic run from right to left, also mixed with English; Thai, Hebrew and Arabic marks are on their letters, Hebrew ones also when the font does not place them |
 | Fonts | TrueType, with only the used glyphs in the file; the 14 standard fonts; fallback fonts, also for one family |
 | Tables | text that breaks in the cell, repeated headers, joined rows and columns, several fonts and colours in a cell, page breaks |
 | Images | PNG, JPEG and GIF, with transparency; equal images are stored once |
