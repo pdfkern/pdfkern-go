@@ -98,10 +98,11 @@ type Document struct {
 	closed     bool
 	defaultW   float64 // the size of the pages of AddPage
 	defaultH   float64
-	nested     int  // the clippings and transformations that are not ended
-	inHeader   bool // in the header or the footer: no automatic page break
-	inTemplate bool // in the function of CreateTemplate
-	last       bool // the footer is that of the last page
+	nested     int     // the clippings and transformations that are not ended
+	home       float64 // where the page starts below its header
+	inHeader   bool    // in the header or the footer: no automatic page break
+	inTemplate bool    // in the function of CreateTemplate
+	last       bool    // the footer is that of the last page
 
 	usesAlpha bool // SetAlpha was called
 
@@ -257,6 +258,7 @@ func (d *Document) AddPageSize(w, h float64) {
 	d.w, d.h, d.x, d.y = w, h, d.left, d.top
 	d.putState()
 	d.runHook(d.header)
+	d.home = d.y
 }
 
 // endPage draws the footer of the current page.
@@ -340,9 +342,16 @@ func (d *Document) SetAcceptPageBreakFunc(accept func() bool) { d.acceptBreak = 
 
 // breakPage starts a page when something of the height h does not fit any more. The x stays.
 func (d *Document) breakPage(h float64) {
-	if d.inHeader || d.inTemplate || d.number != len(d.pages) || d.y+h <= d.PageBreakTrigger() {
-		return
+	if d.canBreak() && d.y+h > d.PageBreakTrigger() {
+		d.nextPart()
 	}
+}
+
+// canBreak reports that a page break may be automatic here.
+func (d *Document) canBreak() bool { return !d.inHeader && !d.inTemplate && d.number == len(d.pages) }
+
+// nextPart starts a page, or what the function of SetAcceptPageBreakFunc does instead.
+func (d *Document) nextPart() {
 	accept := d.autoBreak
 	if d.acceptBreak != nil {
 		accept = d.acceptBreak()

@@ -170,6 +170,7 @@ type char struct {
 	count int // the width that alignment and line breaks use
 	kern  int // the space before it, mostly negative
 	at    int // where it starts in the text
+	run   int // the part of a table cell that it belongs to
 
 	alias  bool // the number of pages
 	hidden bool // not drawn

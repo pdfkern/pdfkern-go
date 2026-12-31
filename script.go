@@ -25,9 +25,11 @@ func isControl(r rune) bool {
 }
 
 // logical is txt with the glyph of every character, in the order of reading.
-func (d *Document) logical(txt string) []char {
+func (d *Document) logical(txt string) []char { return d.shape(d.glyphs(txt)) }
+
+// glyphs finds the characters of txt in the fonts, each on its own.
+func (d *Document) glyphs(txt string) []char {
 	list := make([]char, 0, len(txt))
-	complex := false
 	for i := 0; i < len(txt); {
 		if d.alias != "" && strings.HasPrefix(txt[i:], d.alias) {
 			c := char{r: '0', font: d.char('0').font, at: i, alias: true} // a fallback when the current font has no digits
@@ -42,7 +44,6 @@ func (d *Document) logical(txt string) []char {
 		r, size := utf8.DecodeRuneInString(txt[i:])
 		if isControl(r) {
 			list = append(list, char{r: r, font: d.font, at: i, hidden: true})
-			complex = true
 		} else if r >= ' ' && r != 0x7F || r == '\t' {
 			c := d.char(r)
 			c.at = i
@@ -57,12 +58,21 @@ func (d *Document) logical(txt string) []char {
 					list = slices.Insert(list, at, ring)
 				}
 			}
+			if c.r == ' ' && d.wordSpacing != 0 {
+				c.count += d.wordGap()
+			}
 			list = append(list, c)
-			complex = complex || r >= 0x300 && (unicode.Is(unicode.Mn, r) || isArabic(r))
 		}
 		i += size
 	}
-	if complex {
+	return list
+}
+
+// shape lets the characters of a text change their neighbours.
+func (d *Document) shape(list []char) []char {
+	if slices.ContainsFunc(list, func(c char) bool {
+		return c.hidden || c.r >= 0x300 && (unicode.Is(unicode.Mn, c.r) || isArabic(c.r))
+	}) {
 		list = joinArabic(list)
 		placeMarks(list)
 	}
@@ -70,18 +80,16 @@ func (d *Document) logical(txt string) []char {
 	return list
 }
 
-// kern gives each letter the distance from the one before it, and the spaces the word spacing.
+// kern gives each letter the distance from the one before it.
 func (d *Document) kern(list []char) {
 	last := -1
 	for i := range list {
 		c := &list[i]
-		if c.r == ' ' && d.wordSpacing != 0 {
-			c.count += d.wordGap()
-		}
 		if c.hidden || c.mark {
 			continue
 		}
-		if !d.noKerning && !d.tfpdf && last >= 0 && !c.alias && !list[last].alias && c.font == list[last].font && c.font.ttf != nil {
+		if !d.noKerning && !d.tfpdf && last >= 0 && !c.alias && !list[last].alias && c.font == list[last].font && c.run == list[last].run &&
+			c.font.ttf != nil {
 			c.kern = c.font.ttf.kern(list[last].code, c.code)
 		}
 		last = i
@@ -167,7 +175,7 @@ func joinArabic(list []char) []char {
 			}
 			if both, ok := c.font.char(form); ok {
 				// The text of the glyph stays the character of the ligature: viewers turn a text of two letters around.
-				both.at = c.at
+				both.at, both.run = c.at, c.run
 				out = append(out, both)
 				i++
 				continue
@@ -181,7 +189,7 @@ func joinArabic(list []char) []char {
 			form += 2
 		}
 		if joined, ok := c.font.char(form); ok {
-			joined.at, joined.r = c.at, c.r
+			joined.at, joined.run, joined.r = c.at, c.run, c.r
 			c = joined
 		}
 		out = append(out, c)
@@ -417,8 +425,11 @@ func (d *Document) reorder(list []char) []char {
 			kern += u.kern
 		}
 		if m := mirrored[list[u.from].r]; m != 0 && u.level == 1 {
-			other := d.char(m)
-			other.at = list[u.from].at
+			other, ok := list[u.from].font.char(m)
+			if !ok {
+				other = d.char(m)
+			}
+			other.count, other.at, other.run = list[u.from].count, list[u.from].at, list[u.from].run
 			list[u.from] = other
 		}
 		list[u.from].kern = kern

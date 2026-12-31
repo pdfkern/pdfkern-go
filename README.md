@@ -32,6 +32,23 @@ pdf.SetProtection(pdfkern.Protection{OwnerPassword: secret, Permissions: pdfkern
 
 `pdfkern.Open` reads a PDF from memory. The result can be shared by many documents and goroutines.
 
+## Tables
+
+```go
+table := pdf.NewTable(0, 0, 25) // widths; the columns with 0 share the rest by their text
+table.HeaderStyle = pdfkern.CellStyle{Style: "B", Fill: pdfkern.RGB(40, 60, 90), Color: pdfkern.RGB(255, 255, 255)}
+table.Columns = []pdfkern.CellStyle{{}, {}, {Align: "R"}}
+table.Stripe = pdfkern.RGB(238, 242, 248)
+table.AddHeader("Item", "Description", "Price") // on every page
+table.AddRow("Paper", "A4, white", 4.5)
+table.AddRow("Ink", pdfkern.TableCell{Runs: []pdfkern.Run{{Text: "Black, "}, {Text: "new", Style: "B"}}}, 12)
+table.AddStyledRow(pdfkern.CellStyle{Style: "B"}, pdfkern.TableCell{Text: "Sum", ColSpan: 2}, 16.5)
+table.Draw()
+```
+
+A TrueType font needs `AddUTF8Font` for "B" too before a header can be bold. `RowSpan` joins rows. A row goes to the
+next page as a whole when it fits there, and is cut between two lines when it is higher than a page.
+
 ## What it does
 
 | | |
@@ -39,6 +56,7 @@ pdf.SetProtection(pdfkern.Protection{OwnerPassword: secret, Permissions: pdfkern
 | Text | `Text`, `Cell`, `MultiCell`, `Write`, kerning, justified text, underline, strike out, small text above or below the line, the number of pages |
 | Other scripts | Arabic letters are joined, Hebrew and Arabic run from right to left, also mixed with English; Thai, Hebrew and Arabic marks are placed by the font |
 | Fonts | TrueType, with only the used glyphs in the file; the 14 standard fonts; fallback fonts, also for one family |
+| Tables | text that breaks in the cell, repeated headers, joined rows and columns, several fonts and colours in a cell, page breaks |
 | Images | PNG, JPEG and GIF, with transparency; equal images are stored once |
 | Drawing | lines, rectangles, circles, arcs, polygons, curves, gradients, clipping also with text, rotation, scaling, skew, mirror, transparency, spot colours |
 | Templates | a drawing that is stored once and used many times |
@@ -60,10 +78,11 @@ pdf.SetProtection(pdfkern.Protection{OwnerPassword: secret, Permissions: pdfkern
 
 ## What it does not do
 
-HTML, SVG, tables, forms, signatures and PDF/A. The standard fonts have no kerning. It does not shape Indic scripts, has no colour emoji, and takes no
-fonts with PostScript outlines (most `.otf` files). Arabic needs a font with the presentation forms of Unicode, such as
-Noto Sans Arabic. A Thai line can end inside a word. An Arabic word that is longer than its line can stick out a little. It cannot import encrypted or
-damaged files, or a page with several content streams that are packed with LZW. Layers of an imported page are all shown.
+HTML, SVG, forms, signatures and PDF/A. The standard fonts have no kerning. It does not shape Indic scripts, has no
+colour emoji, and takes no fonts with PostScript outlines (most `.otf` files). Arabic needs a font with the presentation
+forms of Unicode, such as Noto Sans Arabic. A Thai line can end inside a word. An Arabic word that is longer than its
+line can stick out a little. Table cells hold text, not images or other tables. It cannot import encrypted or damaged
+files, or a page with several content streams that are packed with LZW. Layers of an imported page are all shown.
 
 ## Tests
 

@@ -75,7 +75,9 @@ func (d *Document) AliasNbPages(alias string) {
 }
 
 // show draws txt with its baseline starting at (x, y). gap is added after every space, in 1/1000 of the font size.
-func (d *Document) show(x, y float64, txt string, gap float64) {
+func (d *Document) show(x, y float64, txt string, gap float64) { d.showChars(x, y, d.chars(txt), gap) }
+
+func (d *Document) showChars(x, y float64, list []char, gap float64) {
 	color := d.text != d.fill && d.textMode < 4 // Q would end the clipping of the letters
 	if color {
 		d.putf("q ")
@@ -87,7 +89,7 @@ func (d *Document) show(x, y float64, txt string, gap float64) {
 	}
 	gap += float64(d.wordGap())
 	total := 0.0
-	for list := d.chars(txt); len(list) > 0; {
+	for len(list) > 0 {
 		f, n := list[0].font, 0
 		if list[0].alias { // Output puts the number of pages here
 			for _, r := range "0123456789" {
@@ -283,6 +285,8 @@ type line struct {
 	text string
 	full bool   // the text goes on, and the line broke between words: it may be justified
 	mark string // gives the line the direction of its text
+	at   int    // where it starts in the text
+	list []char // its characters
 }
 
 // Characters that do not start or do not end a line of Chinese or Japanese.
@@ -307,61 +311,76 @@ func (d *Document) lines(txt string, first, rest float64) []line {
 	room := func(w float64) float64 { return w*d.k*1000/d.fontSize + 1e-6 }
 	var out []line
 	for _, part := range strings.Split(txt, "\n") {
-		list := d.logical(part)
-		mark := ""
-		if direction, mixed := textDirection(list); mixed {
-			mark = string(direction)
+		limit := room(rest)
+		if len(out) == 0 {
+			limit = room(first)
 		}
-		start, end, width := 0, -1, 0 // the line, its last possible end
-		begin, next, after := 0, 0, 0 // the first character of the line, and where the next line starts
-		var before rune
-		for i := 0; i < len(list); {
-			c := list[i]
-			limit := room(rest)
-			if len(out) == 0 {
-				limit = room(first)
-			}
-			r, _ := utf8.DecodeRuneInString(part[c.at:]) // c.r is a space for a tab and a no-break space too
-			if r == ' ' {
-				end, next, after = c.at, c.at+1, i+1
-			} else if i > begin && d.breaks(before, r) {
-				end, next, after = c.at, c.at, i
-			}
-			width += c.count
-			if i > begin {
-				width += c.kern
-			}
-			before = r
-			if float64(width) <= limit {
-				i++
-				continue
-			}
-			switch {
-			case end >= 0:
-				out = append(out, line{part[start:end], true, mark})
-				start, i = next, after
-			case len(out) == 0 && first < rest:
-				out = append(out, line{})
-				i = begin
-			default: // one long word
-				if i == begin {
-					i++
-				}
-				for i < len(list) && list[i].mark {
-					i++
-				}
-				to := len(part)
-				if i < len(list) {
-					to = list[i].at
-				}
-				out = append(out, line{part[start:to], false, mark})
-				start = to
-			}
-			begin, end, width, before = i, -1, 0, 0
-		}
-		out = append(out, line{part[start:], false, mark})
+		out = append(out, d.breakLines(part, d.logical(part), nil, limit, room(rest))...)
 	}
 	return out
+}
+
+// breakLines breaks a text without line feeds, of which list has the characters. The widths are in 1/1000 of the font
+// size; scales, when set, has for each character the size of its font as a part of it.
+func (d *Document) breakLines(part string, list []char, scales []float64, first, rest float64) []line {
+	var out []line
+	mark := ""
+	if direction, mixed := textDirection(list); mixed {
+		mark = string(direction)
+	}
+	start, end, width := 0, -1, 0.0        // the line, its last possible end
+	begin, last, next, after := 0, 0, 0, 0 // the characters of the line, and where the next line starts
+	var before rune
+	for i := 0; i < len(list); {
+		c := list[i]
+		limit := rest
+		if len(out) == 0 {
+			limit = first
+		}
+		r, _ := utf8.DecodeRuneInString(part[c.at:]) // c.r is a space for a tab and a no-break space too
+		if r == ' ' {
+			end, last, next, after = c.at, i, c.at+1, i+1
+		} else if i > begin && d.breaks(before, r) {
+			end, last, next, after = c.at, i, c.at, i
+		}
+		more := c.count
+		if i > begin {
+			more += c.kern
+		}
+		if scales == nil {
+			width += float64(more)
+		} else {
+			width += float64(more) * scales[i]
+		}
+		before = r
+		if width <= limit {
+			i++
+			continue
+		}
+		switch {
+		case end >= 0:
+			out = append(out, line{part[start:end], true, mark, start, list[begin:last]})
+			start, i = next, after
+		case len(out) == 0 && first < rest:
+			out = append(out, line{})
+			i = begin
+		default: // one long word
+			if i == begin {
+				i++
+			}
+			for i < len(list) && list[i].mark {
+				i++
+			}
+			to := len(part)
+			if i < len(list) {
+				to = list[i].at
+			}
+			out = append(out, line{part[start:to], false, mark, start, list[begin:i]})
+			start = to
+		}
+		begin, end, width, before = i, -1, 0, 0
+	}
+	return append(out, line{part[start:], false, mark, start, list[begin:]})
 }
 
 // SplitText breaks txt in lines as MultiCell does in a cell of the width w.

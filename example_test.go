@@ -43,3 +43,21 @@ func Example() {
 	fmt.Println(filled.Output(&out), form.PageCount())
 	// Output: <nil> 1
 }
+
+func ExampleTable() {
+	pdf := pdfkern.New("P", "mm", "A4", "")
+	pdf.SetFont("Helvetica", "", 11)
+	pdf.AddPage()
+
+	table := pdf.NewTable(0, 0, 25) // the columns with 0 share the rest by their text
+	table.HeaderStyle = pdfkern.CellStyle{Style: "B", Fill: pdfkern.RGB(40, 60, 90), Color: pdfkern.RGB(255, 255, 255)}
+	table.Columns = []pdfkern.CellStyle{{}, {}, {Align: "R"}}
+	table.AddHeader("Item", "Description", "Price")
+	table.AddRow("Paper", "A4, white", 4.5)
+	table.AddRow("Ink", pdfkern.TableCell{Runs: []pdfkern.Run{{Text: "Black, "}, {Text: "new", Style: "B"}}}, 12)
+	table.AddStyledRow(pdfkern.CellStyle{Style: "B"}, pdfkern.TableCell{Text: "Sum", ColSpan: 2}, 16.5)
+	table.Draw()
+
+	fmt.Println(pdf.Output(&bytes.Buffer{}))
+	// Output: <nil>
+}
