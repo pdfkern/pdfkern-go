@@ -198,15 +198,23 @@ func TestDamagedMarkTablesAreNoPanic(t *testing.T) {
 	}
 }
 
-// DejaVu Sans has no anchor for the dot of a shin. It is above the letter all the same, and not after it.
+// DejaVu Sans has no anchor for the dots of a shin. They are where the font has them in its glyph for the two: a dot at
+// 1305 is moved by -95 of 2048, and one at 197 is drawn at 78 with another glyph.
 func TestAHebrewMarkWithoutAnAnchorIsOnItsLetter(t *testing.T) {
 	d := newTest(t)
-	for _, txt := range []string{"\u05E9\u05C1", "\u05E9\u05B8\u05C1"} {
+	for txt, want := range map[string]int{"\u05E9\u05C1": -46, "\u05E9\u05B8\u05C1": -46, "\u05E9\u05C2": -58, "\u05D0\u05C1": 0} {
 		list := d.logical(txt)
 		dot := list[len(list)-1]
-		if !dot.placed || dot.dx != -list[0].width || dot.dy != 0 {
-			t.Errorf("%q: the dot is at %d, %d from the end of the letter, which is %d wide", txt, dot.dx, dot.dy, list[0].width)
+		if got := list[0].width + dot.dx; !dot.placed || got != want || dot.dy != 0 {
+			t.Errorf("%q: the dot is at %d, %d from the start of the letter, want %d", txt, got, dot.dy, want)
 		}
+	}
+	// The dot has the same place after a mark that has a width, as in Courier New.
+	list := d.glyphs("\u05E9\u05BC\u05C1")
+	list[1].width = 600
+	list[1].font = &font{ttf: d.font.ttf} // so that it is not placed
+	if placeMarks(list); list[0].width+list[1].width+list[2].dx != -46 {
+		t.Errorf("after a wide mark the dot is at %d from the end of it", list[2].dx)
 	}
 	// A letter that is written from left to right keeps such a mark after it.
 	if list := d.logical("a\u05C1"); list[len(list)-1].placed {

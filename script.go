@@ -17,7 +17,11 @@ const (
 	lam         = '\u0644'
 	saraAm      = '\u0E33'
 	nikhahit    = '\u0E4D'
+	shin        = '\u05E9'
 )
+
+// shinWith has the character that is a shin with its dot, on the right or on the left.
+var shinWith = map[rune]rune{'\u05C1': '\uFB2A', '\u05C2': '\uFB2B'}
 
 // isControl reports the invisible characters that only direct the layout.
 func isControl(r rune) bool {
@@ -206,12 +210,15 @@ func nextOf(list []char, i int) rune {
 
 // placeMarks puts accents, vowels and tone marks where the font wants them on their letter.
 func placeMarks(list []char) {
-	base := 0
+	base, pen := 0, 0 // pen is how far it moved since the start of the letter: a mark can have a width too
 	for i := range list {
+		if i > base && !list[i-1].hidden {
+			pen += list[i-1].width
+		}
 		c := &list[i]
 		if c.r == ' ' || !unicode.Is(unicode.Mn, c.r) {
 			if !c.hidden {
-				base = i
+				base, pen = i, 0
 			}
 			continue
 		}
@@ -223,17 +230,23 @@ func placeMarks(list []char) {
 			continue
 		}
 		x, y, ok := c.font.ttf.attach(c.font.ttf.onLetters, list[base].code, c.code)
-		for k := i - 1; k > base && k >= i-8; k-- { // on another mark, a letter has only a few
+		for k, at := i-1, pen; k > base && k >= i-8; k-- { // on another mark, a letter has only a few
+			if !list[k].hidden {
+				at -= list[k].width
+			}
 			if dx, dy, on := c.font.ttf.attach(c.font.ttf.onMarks, list[k].code, c.code); on && list[k].placed {
-				x, y, ok = list[k].dx+list[base].width+dx, list[k].dy+dy, true
+				x, y, ok = at+list[k].dx+dx, list[k].dy+dy, true
 				break
 			}
+		}
+		if both := shinWith[c.r]; !ok && both != 0 && list[base].r == shin {
+			x, y, ok = c.font.ttf.placeIn(c.font.ttf.glyph(both), list[base].code, c.code)
 		}
 		if !ok && c.width == 0 && isRightToLeft(list[base].r) { // the font drew it from the start of the letter
 			x, y, ok = 0, 0, true
 		}
 		if ok {
-			c.dx, c.dy, c.placed = x-list[base].width, y, true
+			c.dx, c.dy, c.placed = x-pen, y, true
 			c.width, c.count = 0, 0
 		}
 	}

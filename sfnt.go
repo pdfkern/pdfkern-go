@@ -195,19 +195,30 @@ func (f *trueType) outline(glyph int) table {
 	return f.tables["glyf"].part(2*loca.u16(2*glyph), 2*loca.u16(2*glyph+2))
 }
 
+// part is a glyph in a composite one.
+type part struct {
+	glyph, x, y int
+	moved       bool // x and y are all that changes it
+}
+
 // parts are the glyphs that an outline is made of, when it is a composite one.
-func parts(outline table) []int {
+func parts(outline table) []part {
 	if outline.i16(0) >= 0 {
 		return nil
 	}
-	var list []int
+	var list []part
 	for at := 10; at+4 <= len(outline); {
 		flags := outline.u16(at)
-		list = append(list, outline.u16(at+2))
-		at += 6
+		p := part{glyph: outline.u16(at + 2), moved: flags&2 != 0 && flags&0xC8 == 0}
 		if flags&1 != 0 { // two words instead of two bytes
+			p.x, p.y = outline.i16(at+4), outline.i16(at+6)
 			at += 2
+		} else {
+			both := outline.u16(at + 4)
+			p.x, p.y = int(int8(both>>8)), int(int8(both))
 		}
+		list = append(list, p)
+		at += 6
 		switch {
 		case flags&8 != 0: // one scale
 			at += 2
@@ -234,9 +245,9 @@ func (f *trueType) subset(used []int) []byte {
 		keep[g] = true
 		last = max(last, g)
 		for _, part := range parts(f.outline(g)) {
-			if part < f.glyphs && !keep[part] {
-				keep[part] = true
-				todo = append(todo, part)
+			if part.glyph < f.glyphs && !keep[part.glyph] {
+				keep[part.glyph] = true
+				todo = append(todo, part.glyph)
 			}
 		}
 	}
@@ -441,6 +452,24 @@ func (f *trueType) attach(list []table, on, mark int) (x, y int, ok bool) {
 		return f.scale(t.i16(to+2) - t.i16(from+2)), f.scale(t.i16(to+4) - t.i16(from+4)), true
 	}
 	return 0, 0, false
+}
+
+// placeIn is how far the origin of a mark is from that of the letter it is on, as in the glyph both that draws the two.
+func (f *trueType) placeIn(both, letter, mark int) (x, y int, ok bool) {
+	list, own := parts(f.outline(both)), f.outline(mark)
+	if len(list) == 2 && list[1].glyph == letter {
+		slices.Reverse(list)
+	}
+	if len(list) != 2 || list[0].glyph != letter || !list[0].moved || !list[1].moved || len(own) == 0 {
+		return 0, 0, false
+	}
+	drawn := f.outline(list[1].glyph) // often another glyph that looks the same
+	if len(drawn) == 0 {
+		return 0, 0, false
+	}
+	x = list[1].x - list[0].x + drawn.i16(2) - own.i16(2)
+	y = list[1].y - list[0].y + drawn.i16(4) - own.i16(4)
+	return f.scale(x), f.scale(y), true
 }
 
 // findOldPairs reads the table kern.
