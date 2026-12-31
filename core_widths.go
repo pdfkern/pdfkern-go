@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 // The widths of the standard fonts for the bytes 0 to 255 in WinAnsiEncoding or their own one, in 1/1000 of the size.
 var (

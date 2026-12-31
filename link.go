@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 type linkTarget struct {
 	page int
@@ -41,7 +41,7 @@ func (d *Document) AddLink() int {
 // SetLink sets where a link of AddLink goes: a y of a page. With -1 it is the current y or the current page.
 func (d *Document) SetLink(link int, y float64, page int) {
 	if link < 1 || link > len(d.links) {
-		d.SetErrorf("gopdf: the link %d does not exist", link)
+		d.SetErrorf("pdfkern: the link %d does not exist", link)
 		return
 	}
 	d.links[link-1] = d.target(y, page)
@@ -58,7 +58,7 @@ func (d *Document) addLink(x, y, w, h float64, link int, url string) {
 		return
 	}
 	if url == "" && (link < 1 || link > len(d.links)) {
-		d.SetErrorf("gopdf: the link %d does not exist", link)
+		d.SetErrorf("pdfkern: the link %d does not exist", link)
 		return
 	}
 	box := array{x * d.k, (d.h - y - h) * d.k, (x + w) * d.k, (d.h - y) * d.k}
@@ -76,7 +76,7 @@ func (d *Document) Bookmark(txt string, level int, y float64) {
 		last = d.bookmarks[n-1].level
 	}
 	if level < 0 || level > last+1 {
-		d.SetErrorf("gopdf: a bookmark of the level %d cannot follow one of the level %d", level, last)
+		d.SetErrorf("pdfkern: a bookmark of the level %d cannot follow one of the level %d", level, last)
 		return
 	}
 	d.bookmarks = append(d.bookmarks, bookmark{txt, level, d.target(y, -1)})

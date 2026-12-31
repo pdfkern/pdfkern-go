@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"bytes"

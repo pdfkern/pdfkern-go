@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"bytes"
@@ -47,7 +47,7 @@ type sourcePage struct {
 func OpenFile(path string) (*Source, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("gopdf: %w", err)
+		return nil, fmt.Errorf("pdfkern: %w", err)
 	}
 	s, err := Open(data)
 	if err != nil {
@@ -63,14 +63,14 @@ func Open(data []byte) (*Source, error) {
 	s := &Source{xref: map[int]place{}, groups: map[int]*group{}}
 	start := bytes.Index(data[:min(len(data), 1024)], []byte("%PDF-"))
 	if start < 0 {
-		return nil, errors.New("gopdf: not a PDF file")
+		return nil, errors.New("pdfkern: not a PDF file")
 	}
 	s.data = data[start:]
 	if err := s.readXref(); err != nil {
-		return nil, fmt.Errorf("gopdf: read the PDF: %w", err)
+		return nil, fmt.Errorf("pdfkern: read the PDF: %w", err)
 	}
 	if err := s.readPages(); err != nil {
-		return nil, fmt.Errorf("gopdf: read the pages: %w", err)
+		return nil, fmt.Errorf("pdfkern: read the pages: %w", err)
 	}
 	return s, nil
 }

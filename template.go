@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"bytes"
@@ -32,7 +32,7 @@ func (t *Template) Size() (width, height float64) {
 // Links, notes and form fields of the page are not taken.
 func (d *Document) ImportPage(source *Source, page int) (*Template, error) {
 	if page < 1 || page > source.PageCount() {
-		return nil, fmt.Errorf("gopdf: there is no page %d, the file has %d", page, source.PageCount())
+		return nil, fmt.Errorf("pdfkern: there is no page %d, the file has %d", page, source.PageCount())
 	}
 	key := importKey{source, page}
 	if d.imports[key] == nil {
@@ -65,7 +65,7 @@ func (d *Document) UseTemplate(t *Template, x, y, w, h float64) {
 		return
 	}
 	if t == nil {
-		d.SetErrorf("gopdf: the template is nil")
+		d.SetErrorf("pdfkern: the template is nil")
 		return
 	}
 	width, height := t.Size()

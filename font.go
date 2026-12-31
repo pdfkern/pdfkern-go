@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"crypto/sha256"
@@ -67,7 +67,7 @@ func (d *Document) AddUTF8Font(family, style, file string) {
 	}
 	data, err := os.ReadFile(filepath.Join(d.fontDir, file))
 	if err != nil {
-		d.SetError(fmt.Errorf("gopdf: font %s: %w", family, err))
+		d.SetError(fmt.Errorf("pdfkern: font %s: %w", family, err))
 		return
 	}
 	d.AddUTF8FontFromBytes(family, style, data)
@@ -81,7 +81,7 @@ func (d *Document) AddUTF8FontFromBytes(family, style string, data []byte) {
 	}
 	ttf, err := parseTrueType(data)
 	if err != nil {
-		d.SetError(fmt.Errorf("gopdf: font %s: %w", family, err))
+		d.SetError(fmt.Errorf("pdfkern: font %s: %w", family, err))
 		return
 	}
 	d.addFont(key, &font{ttf: ttf, used: map[int]rune{}})
@@ -128,7 +128,7 @@ func (d *Document) SetFont(family, style string, size float64) {
 		}
 		core, ok := coreFonts[base+"/"+bi]
 		if !ok {
-			d.SetErrorf("gopdf: the font %q with the style %q was not added", family, style)
+			d.SetErrorf("pdfkern: the font %q with the style %q was not added", family, style)
 			return
 		}
 		f = &font{core: core.name, widths: core.widths}

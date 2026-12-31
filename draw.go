@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"math"
@@ -108,11 +108,11 @@ func (d *Document) SetAlpha(alpha float64, blend string) {
 	case "Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn", "HardLight",
 		"SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity":
 	default:
-		d.SetErrorf("gopdf: the blend mode %q is not known", blend)
+		d.SetErrorf("pdfkern: the blend mode %q is not known", blend)
 		return
 	}
 	if !(alpha >= 0 && alpha <= 1) {
-		d.SetErrorf("gopdf: the alpha %v is not between 0 and 1", alpha)
+		d.SetErrorf("pdfkern: the alpha %v is not between 0 and 1", alpha)
 		return
 	}
 	d.alpha, d.usesAlpha = alphaState{alpha, blend}, true
@@ -259,7 +259,7 @@ func (d *Document) end(what string) {
 		return
 	}
 	if d.nested == 0 {
-		d.SetErrorf("gopdf: the end of %s has no start", what)
+		d.SetErrorf("pdfkern: the end of %s has no start", what)
 		return
 	}
 	d.nested--
@@ -283,7 +283,7 @@ func (d *Document) ClipCircle(x, y, r float64, outline bool) { d.ClipEllipse(x, 
 // ClipPolygon is ClipRect with the shape between the points.
 func (d *Document) ClipPolygon(points []PointType, outline bool) {
 	if len(points) < 3 {
-		d.SetErrorf("gopdf: a polygon needs three points")
+		d.SetErrorf("pdfkern: a polygon needs three points")
 		return
 	}
 	d.clip(outline, func() { d.putPolygon(points) })
@@ -320,7 +320,7 @@ func (d *Document) transform(a, b, c, e, x, y, dx, dy float64) {
 		return
 	}
 	if d.nested == 0 {
-		d.SetErrorf("gopdf: call TransformBegin before a transformation")
+		d.SetErrorf("pdfkern: call TransformBegin before a transformation")
 		return
 	}
 	x, y = x*d.k, (d.h-y)*d.k // the point that stays in its place

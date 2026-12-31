@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"bytes"
@@ -67,7 +67,7 @@ func appendValue(b []byte, v any, seal func([]byte) []byte) []byte {
 		}
 		return append(b, ">>"...)
 	}
-	panic(fmt.Sprintf("gopdf: no PDF form for %T", v)) // a mistake in this package, not in the input
+	panic(fmt.Sprintf("pdfkern: no PDF form for %T", v)) // a mistake in this package, not in the input
 }
 
 // appendNumber writes a number with at most 5 decimals. PDF has no exponents.

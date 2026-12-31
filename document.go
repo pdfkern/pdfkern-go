@@ -1,11 +1,11 @@
-// Package gopdf makes PDF documents: text in any TrueType font, images, drawings, and the pages of existing PDF files.
+// Package pdfkern makes PDF documents: text in any TrueType font, images, drawings, and the pages of existing PDF files.
 //
 // The names and the behaviour of the methods follow gofpdf, so that code can move with few changes. A Document keeps
 // its first error: later calls do nothing, and Output returns it.
 //
 // The position (0, 0) is the top-left corner of a page. All lengths are in the unit of the document, except font sizes,
 // which are in points. A Document must not be used by two goroutines at the same time.
-package gopdf
+package pdfkern
 
 import (
 	"errors"
@@ -113,7 +113,7 @@ func New(orientation, unit, size, fontDir string) *Document {
 	d := &Document{
 		fontDir: fontDir, fonts: map[string]*font{}, images: map[string]*ImageInfo{}, pictures: map[[32]byte]*picture{},
 		imports: map[importKey]*Template{}, sources: map[string]*Source{}, ids: map[any]int{}, created: time.Now(),
-		info: dict{"Producer": str("github.com/lavluda/gopdf")},
+		info: dict{"Producer": str("github.com/pdfkern/pdfkern-go")},
 	}
 	switch strings.ToLower(unit) {
 	case "pt", "point":
@@ -126,7 +126,7 @@ func New(orientation, unit, size, fontDir string) *Document {
 		d.k = 72
 	default:
 		d.k = 1
-		d.SetErrorf("gopdf: the unit %q is not known", unit)
+		d.SetErrorf("pdfkern: the unit %q is not known", unit)
 	}
 	if size == "" {
 		size = "a4"
@@ -134,7 +134,7 @@ func New(orientation, unit, size, fontDir string) *Document {
 	s, ok := pageSizes[strings.ToLower(size)]
 	if !ok {
 		s = pageSizes["a4"]
-		d.SetErrorf("gopdf: the page size %q is not known", size)
+		d.SetErrorf("pdfkern: the page size %q is not known", size)
 	}
 	d.defaultW, d.defaultH = d.orient(orientation, SizeType{s.Wd / d.k, s.Ht / d.k})
 	d.w, d.h = d.defaultW, d.defaultH
@@ -153,7 +153,7 @@ func (d *Document) orient(orientation string, size SizeType) (w, h float64) {
 	case "L", "LANDSCAPE":
 		return size.Ht, size.Wd
 	default:
-		d.SetErrorf("gopdf: the orientation %q is not known", orientation)
+		d.SetErrorf("pdfkern: the orientation %q is not known", orientation)
 	}
 	return size.Wd, size.Ht
 }
@@ -180,7 +180,7 @@ func (d *Document) SetErrorf(format string, args ...any) { d.SetError(fmt.Errorf
 // onPage reports that something can be drawn.
 func (d *Document) onPage(what string) bool {
 	if d.err == nil && (d.page == nil || d.closed) {
-		d.SetErrorf("gopdf: there is no page for %s, call AddPage first", what)
+		d.SetErrorf("pdfkern: there is no page for %s, call AddPage first", what)
 	}
 	return d.err == nil
 }
@@ -200,11 +200,11 @@ func (d *Document) AddPageSize(w, h float64) {
 		return
 	}
 	if d.closed {
-		d.SetError(errors.New("gopdf: the document is finished"))
+		d.SetError(errors.New("pdfkern: the document is finished"))
 		return
 	}
 	if !(w > 0 && h > 0) || math.IsInf(w, 0) || math.IsInf(h, 0) {
-		d.SetErrorf("gopdf: a page of %v x %v is not possible", w, h)
+		d.SetErrorf("pdfkern: a page of %v x %v is not possible", w, h)
 		return
 	}
 	d.endPage()
@@ -224,7 +224,7 @@ func (d *Document) endPage() {
 		return
 	}
 	if d.nested > 0 {
-		d.SetError(errors.New("gopdf: a clipping or a transformation is not ended on its page"))
+		d.SetError(errors.New("pdfkern: a clipping or a transformation is not ended on its page"))
 		return
 	}
 	d.runHook(d.footer)
@@ -240,7 +240,7 @@ func (d *Document) runHook(hook func()) {
 	hook()
 	d.inHeader = false
 	if d.nested != nested {
-		d.SetError(errors.New("gopdf: a header or a footer does not end its clipping or transformation"))
+		d.SetError(errors.New("pdfkern: a header or a footer does not end its clipping or transformation"))
 	}
 	d.state = saved
 	if d.err == nil {
@@ -400,7 +400,7 @@ func (d *Document) SetCompression(compress bool) { d.plain = !compress }
 // SetProtection encrypts the document.
 func (d *Document) SetProtection(p Protection) {
 	if p.Cipher != AES256 && p.Cipher != RC4 {
-		d.SetErrorf("gopdf: the cipher %d is not known", p.Cipher)
+		d.SetErrorf("pdfkern: the cipher %d is not known", p.Cipher)
 		return
 	}
 	d.protection = &p

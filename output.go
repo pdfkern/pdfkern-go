@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"bufio"
@@ -155,7 +155,7 @@ func (w *writer) resource(v any) (ref, error) {
 		r = v.write(w)
 	case *Template:
 		if r, err = v.write(w); err != nil {
-			return 0, fmt.Errorf("gopdf: import a page: %w", err)
+			return 0, fmt.Errorf("pdfkern: import a page: %w", err)
 		}
 	case alphaState:
 		r = w.add(dict{"Type": name("ExtGState"), "ca": v.value, "CA": v.value, "BM": name(v.blend)})
@@ -183,7 +183,7 @@ func (d *Document) OutputFileAndClose(path string) error {
 	}
 	f, err := os.Create(path)
 	if err != nil {
-		return fmt.Errorf("gopdf: %w", err)
+		return fmt.Errorf("pdfkern: %w", err)
 	}
 	return errors.Join(d.Output(f), f.Close())
 }
@@ -235,7 +235,7 @@ func (d *Document) Output(out io.Writer) error {
 	b = appendValue(append(b, "trailer\n"...), trailer, nil)
 	w.write(fmt.Appendf(b, "\nstartxref\n%d\n%%%%EOF\n", start))
 	if err := errors.Join(w.err, w.out.Flush()); err != nil {
-		return fmt.Errorf("gopdf: write the document: %w", err)
+		return fmt.Errorf("pdfkern: write the document: %w", err)
 	}
 	return nil
 }
@@ -299,7 +299,7 @@ func (d *Document) writeLinks(p *page, pages []ref) array {
 		} else {
 			t := d.links[l.target-1]
 			if t.page < 1 || t.page > len(pages) {
-				d.SetErrorf("gopdf: the link %d goes to page %d, which does not exist", l.target, t.page)
+				d.SetErrorf("pdfkern: the link %d goes to page %d, which does not exist", l.target, t.page)
 				return nil
 			}
 			a["Dest"] = t.destination(pages)

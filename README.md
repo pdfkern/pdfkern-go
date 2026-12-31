@@ -1,14 +1,14 @@
-# gopdf
+# pdfkern
 
 Make PDF files in Go: text in any TrueType font, images, drawings, and pages of existing PDF files, with encryption.
 Pure Go, no dependencies. The methods have the names of `gofpdf`, which is archived.
 
 ```sh
-go get github.com/lavluda/gopdf
+go get github.com/pdfkern/pdfkern-go
 ```
 
 ```go
-pdf := gopdf.New("P", "mm", "A4", "fonts")
+pdf := pdfkern.New("P", "mm", "A4", "fonts")
 pdf.AddUTF8Font("dejavu", "", "DejaVuSans.ttf")
 pdf.SetFont("dejavu", "", 14)
 pdf.AddPage()
@@ -27,10 +27,10 @@ width, height := page.Size()
 pdf.AddPageSize(width, height)
 pdf.UseTemplate(page, 0, 0, 0, 0)
 pdf.Text(60, 140, name)
-pdf.SetProtection(gopdf.Protection{OwnerPassword: secret, Permissions: gopdf.PermPrint})
+pdf.SetProtection(pdfkern.Protection{OwnerPassword: secret, Permissions: pdfkern.PermPrint})
 ```
 
-`gopdf.Open` reads a PDF from memory. The result can be shared by many documents and goroutines.
+`pdfkern.Open` reads a PDF from memory. The result can be shared by many documents and goroutines.
 
 ## What it does
 
@@ -73,6 +73,6 @@ go test ./...
 go test -run xxx -fuzz FuzzOpen -fuzztime 1m .
 ```
 
-This library is not related to `github.com/signintech/gopdf`.
+This library was `github.com/lavluda/gopdf` until v0.3.0. To move, change the import path and the package name.
 
 MIT License. The font in `testdata` has its own licence.

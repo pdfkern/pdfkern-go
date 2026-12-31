@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"fmt"
@@ -23,7 +23,7 @@ func (d *Document) units(width int) float64 { return float64(width) * d.fontSize
 // hasFont reports that a text can be drawn or measured.
 func (d *Document) hasFont() bool {
 	if d.err == nil && d.font == nil {
-		d.SetErrorf("gopdf: there is no font, call SetFont first")
+		d.SetErrorf("pdfkern: there is no font, call SetFont first")
 	}
 	return d.err == nil
 }

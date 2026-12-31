@@ -1,4 +1,4 @@
-package gopdf
+package pdfkern
 
 import (
 	"bufio"
@@ -65,7 +65,7 @@ func (d *Document) RegisterImage(file string) *ImageInfo {
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
-		d.SetError(fmt.Errorf("gopdf: image: %w", err))
+		d.SetError(fmt.Errorf("pdfkern: image: %w", err))
 		return nil
 	}
 	return d.registerImage(file, data)
@@ -81,7 +81,7 @@ func (d *Document) RegisterImageOptionsReader(name string, _ ImageOptions, r io.
 	}
 	data, err := io.ReadAll(r)
 	if err != nil {
-		d.SetError(fmt.Errorf("gopdf: image %s: %w", name, err))
+		d.SetError(fmt.Errorf("pdfkern: image %s: %w", name, err))
 		return nil
 	}
 	return d.registerImage(name, data)
@@ -93,7 +93,7 @@ func (d *Document) registerImage(name string, data []byte) *ImageInfo {
 	if pic == nil {
 		var err error
 		if pic, err = readPicture(data); err != nil {
-			d.SetError(fmt.Errorf("gopdf: image %s: %w", name, err))
+			d.SetError(fmt.Errorf("pdfkern: image %s: %w", name, err))
 			return nil
 		}
 		d.pictures[sum] = pic
