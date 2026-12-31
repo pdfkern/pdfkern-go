@@ -197,3 +197,19 @@ func TestDamagedMarkTablesAreNoPanic(t *testing.T) {
 		d.Output(&bytes.Buffer{})
 	}
 }
+
+// DejaVu Sans has no anchor for the dot of a shin. It is above the letter all the same, and not after it.
+func TestAHebrewMarkWithoutAnAnchorIsOnItsLetter(t *testing.T) {
+	d := newTest(t)
+	for _, txt := range []string{"\u05E9\u05C1", "\u05E9\u05B8\u05C1"} {
+		list := d.logical(txt)
+		dot := list[len(list)-1]
+		if !dot.placed || dot.dx != -list[0].width || dot.dy != 0 {
+			t.Errorf("%q: the dot is at %d, %d from the end of the letter, which is %d wide", txt, dot.dx, dot.dy, list[0].width)
+		}
+	}
+	// A letter that is written from left to right keeps such a mark after it.
+	if list := d.logical("a\u05C1"); list[len(list)-1].placed {
+		t.Error("the mark after a Latin letter is moved")
+	}
+}

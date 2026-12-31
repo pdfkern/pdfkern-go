@@ -229,6 +229,9 @@ func placeMarks(list []char) {
 				break
 			}
 		}
+		if !ok && c.width == 0 && isRightToLeft(list[base].r) { // the font drew it from the start of the letter
+			x, y, ok = 0, 0, true
+		}
 		if ok {
 			c.dx, c.dy, c.placed = x-list[base].width, y, true
 			c.width, c.count = 0, 0
