@@ -118,13 +118,19 @@ func (d *Document) GetImageInfo(name string) *ImageInfo { return d.images[name] 
 
 // ImageOptions draws a PNG, JPEG or GIF file, or a registered image, with its top-left corner at (x, y).
 //
-// Without a width and a height the image has 72 dpi; when only one is 0, it follows from the other. A negative x takes
-// the current position. With flow, the image is at the current y, breaks the page when it does not fit, and moves the
+// Without a width and a height the image has 72 dpi; when only one is 0, it follows from the other. A negative one
+// gives the dpi: -300 is 300 dpi, and -1 is 1 dpi, which is huge. A negative x takes the current position. With flow, the image is at the current y, breaks the page when it does not fit, and moves the
 // position below it. link is a number of AddLink or 0, and linkStr a web address or empty.
 func (d *Document) ImageOptions(file string, x, y, w, h float64, flow bool, options ImageOptions, link int, linkStr string) {
 	info := d.RegisterImage(file, "")
 	if d.err != nil || !d.onPage("an image") {
 		return
+	}
+	if w < 0 {
+		w = info.Width() * 72 / -w
+	}
+	if h < 0 {
+		h = info.Height() * 72 / -h
 	}
 	switch {
 	case w == 0 && h == 0:
@@ -294,22 +300,27 @@ func unzip(packed [][]byte) (io.Reader, error) {
 	return zlib.NewReader(io.MultiReader(readers...))
 }
 
-// splitPNG packs the colours (1 or 3 for each pixel) and the alpha channel of a PNG in two streams.
+// splitPNG packs the colours (1 or 3 for each pixel) and the alpha channel of a PNG in two streams. The filters of PNG work on
+// each channel alone, so the rows stay filtered, which usually packs better.
 func splitPNG(pic *picture, packed [][]byte, colors int) error {
 	in, err := unzip(packed)
 	if err != nil {
 		return err
 	}
 	w, step := pic.width, colors+1
-	row, above := make([]byte, 1+step*w), make([]byte, 1+step*w)
-	return pic.pack(colors, func(color, alpha []byte) error {
+	row := make([]byte, 1+step*w)
+	plain, above := make([]byte, w), make([]byte, w) // alpha without a filter, as long as all is opaque
+	opaque := true
+	return pic.pack(colors, true, func(color, alpha []byte) (bool, error) {
 		if _, err := io.ReadFull(in, row); err != nil {
-			return err
+			return false, err
 		}
-		if err := unfilterRow(row[0], row[1:], above[1:], step); err != nil {
-			return err
+		filter, pixels := row[0], row[1:]
+		if filter > 4 {
+			return false, fmt.Errorf("the row filter %d does not exist", filter)
 		}
-		pixels := row[1:]
+		color[0], alpha[0] = filter, filter
+		color, alpha = color[1:], alpha[1:]
 		if colors == 3 {
 			for x := range w {
 				px := pixels[4*x : 4*x+4 : 4*x+4]
@@ -322,9 +333,25 @@ func splitPNG(pic *picture, packed [][]byte, colors int) error {
 				color[x], alpha[x] = pixels[2*x], pixels[2*x+1]
 			}
 		}
-		row, above = above, row
-		return nil
+		if opaque {
+			copy(plain, alpha)
+			if err := unfilterRow(filter, plain, above, 1); err != nil {
+				return false, err
+			}
+			opaque = allOpaque(plain)
+			plain, above = above, plain
+		}
+		return opaque, nil
 	})
+}
+
+func allOpaque(alpha []byte) bool {
+	for _, a := range alpha {
+		if a != 255 {
+			return false
+		}
+	}
+	return true
 }
 
 // splitImage is splitPNG for an image that is in memory.
@@ -332,42 +359,46 @@ func splitImage(img image.Image) (*picture, error) {
 	b := img.Bounds()
 	pic := &picture{width: b.Dx(), height: b.Dy()}
 	y := b.Min.Y
-	err := pic.pack(3, func(colors, alpha []byte) error {
+	err := pic.pack(3, false, func(colors, alpha []byte) (bool, error) {
 		for x := range pic.width {
 			c := color.NRGBAModel.Convert(img.At(b.Min.X+x, y)).(color.NRGBA)
 			colors[3*x], colors[3*x+1], colors[3*x+2], alpha[x] = c.R, c.G, c.B, c.A
 		}
 		y++
-		return nil
+		return allOpaque(alpha), nil
 	})
 	return pic, err
 }
 
-// pack fills the picture. next gives the colours and the alpha values of one row after the other.
-func (p *picture) pack(colors int, next func(color, alpha []byte) error) error {
-	space := name("DeviceRGB")
+// pack fills the picture. next gives the colours and the alpha values of one row after the other, and whether the row is
+// opaque. Filtered rows begin with the number of their PNG filter.
+func (p *picture) pack(colors int, filtered bool, next func(color, alpha []byte) (opaque bool, err error)) error {
+	pixels := func(space name, colors int) dict {
+		d := dict{"Filter": name("FlateDecode"), "ColorSpace": space, "BitsPerComponent": 8}
+		if filtered {
+			d["DecodeParms"] = dict{"Predictor": 15, "Colors": colors, "BitsPerComponent": 8, "Columns": p.width}
+		}
+		return d
+	}
+	space, extra := name("DeviceRGB"), 0
 	if colors == 1 {
 		space = "DeviceGray"
 	}
-	p.dict = dict{"Filter": name("FlateDecode"), "ColorSpace": space, "BitsPerComponent": 8}
-	p.mask = &picture{width: p.width, height: p.height,
-		dict: dict{"Filter": name("FlateDecode"), "ColorSpace": name("DeviceGray"), "BitsPerComponent": 8}}
+	if filtered {
+		extra = 1
+	}
+	p.dict = pixels(space, colors)
+	p.mask = &picture{width: p.width, height: p.height, dict: pixels("DeviceGray", 1)}
 	color, alpha := newPacker(), newPacker()
-	rowColor, rowAlpha := make([]byte, colors*p.width), make([]byte, p.width)
+	rowColor, rowAlpha := make([]byte, extra+colors*p.width), make([]byte, extra+p.width)
 	opaque := true
 	var err error
 	for range p.height {
-		if err = next(rowColor, rowAlpha); err != nil {
+		var ok bool
+		if ok, err = next(rowColor, rowAlpha); err != nil {
 			break
 		}
-		if opaque {
-			for _, a := range rowAlpha {
-				if a != 255 {
-					opaque = false
-					break
-				}
-			}
-		}
+		opaque = opaque && ok
 		color.Write(rowColor) // an error comes back from finish
 		alpha.Write(rowAlpha)
 	}

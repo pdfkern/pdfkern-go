@@ -49,7 +49,7 @@ Outside of `Fpdf`:
 | gofpdf | Do this |
 | --- | --- |
 | `NewCustom` with a page size of your own | `New`, then `AddPageSize(w, h)` for each page |
-| `ImageInfoType.SetDpi` | Give `ImageOptions` a width: pixels × 25.4 / dpi in millimetres |
+| `ImageInfoType.SetDpi` | Give `ImageOptions` the dpi as a negative width, such as -300. -1 does not read it from the file |
 | `SetDefaultCompression`, `SetDefaultCreationDate`, `SetDefaultModificationDate` | The same methods without `Default`, on each document |
 | `NewGrid`, `Tickmarks`, `StateGet`, `ComparePDFs`, `MakeFont`, the interface `Pdf`, the methods of `SizeType` and `PointType` | Nothing |
 

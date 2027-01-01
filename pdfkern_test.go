@@ -2,7 +2,9 @@ package pdfkern
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/gif"
@@ -527,5 +529,85 @@ func TestADamagedFontIsNoPanic(t *testing.T) {
 		d.SetFont("x", "", 10)
 		d.MultiCell(50, 5, "Grüße Привет 𝔸", "", "", false)
 		d.Output(&bytes.Buffer{})
+	}
+}
+
+func rawPNG(w, h uint32, kind byte, rows []byte) []byte {
+	b := []byte("\x89PNG\r\n\x1a\n")
+	chunk := func(tp string, data []byte) {
+		b = binary.BigEndian.AppendUint32(b, uint32(len(data)))
+		b = append(append(b, tp...), data...)
+		b = binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(b[len(b)-len(data)-4:]))
+	}
+	head := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, w), h)
+	chunk("IHDR", append(head, 8, kind, 0, 0, 0))
+	chunk("IDAT", pack(rows))
+	chunk("IEND", nil)
+	return b
+}
+
+func abs(n int) int { return max(n, -n) }
+
+// The rows of a PNG with an alpha channel keep their filters. An image is opaque if all its alpha values are 255 without them.
+func TestFilteredAlpha(t *testing.T) {
+	alpha := func(x, y, hole int) byte { // the value of a pixel; 0 outside of the image
+		switch {
+		case x < 0 || y < 0:
+			return 0
+		case y*3+x == hole:
+			return 254
+		}
+		return 255
+	}
+	for first := range 5 { // the filter of the first row
+		for hole := -1; hole < 15; hole++ {
+			var rows []byte
+			for y := range 5 {
+				filter := (first + y) % 5
+				rows = append(rows, byte(filter))
+				for x := range 3 {
+					a, b, c := int(alpha(x-1, y, hole)), int(alpha(x, y-1, hole)), int(alpha(x-1, y-1, hole))
+					guess := [5]int{0, a, b, (a + b) / 2, 0}[filter]
+					if filter == 4 {
+						pa, pb, pc := abs(b-c), abs(a-c), abs(a+b-2*c)
+						switch {
+						case pa <= pb && pa <= pc:
+							guess = a
+						case pb <= pc:
+							guess = b
+						default:
+							guess = c
+						}
+					}
+					rows = append(rows, byte(x), alpha(x, y, hole)-byte(guess))
+				}
+			}
+			pic, err := readPicture(rawPNG(3, 5, 4, rows))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opaque := pic.mask == nil; opaque != (hole < 0) {
+				t.Errorf("first filter %d, hole %d: opaque is %v", first, hole, opaque)
+			}
+		}
+	}
+	if _, err := readPicture(rawPNG(1, 2, 4, []byte{0, 1, 2, 5, 1, 2})); err == nil {
+		t.Error("the row filter 5 was accepted")
+	}
+}
+
+func TestNegativeImageSizeIsDpi(t *testing.T) {
+	for _, c := range []struct {
+		w, h float64
+		want string
+	}{{-144, 0, "q 15 0 0 25"}, {0, -144, "q 15 0 0 25"}, {-144, -72, "q 15 0 0 50"}, {-144, 10, "q 15 0 0 10"}} {
+		d := New("", "pt", "", "")
+		d.SetCompression(false)
+		d.AddPage()
+		d.RegisterImageReader("x", "", bytes.NewReader(rawPNG(30, 50, 0, make([]byte, 31*50))))
+		d.ImageOptions("x", 10, 10, c.w, c.h, false, ImageOptions{}, 0, "")
+		if !bytes.Contains(output(t, d), []byte(c.want)) {
+			t.Errorf("%v x %v: no %q", c.w, c.h, c.want)
+		}
 	}
 }
