@@ -24,6 +24,30 @@ type Source struct {
 	unpacked int            // the size of their contents
 }
 
+// reading is one use of a Source: to open it, or to copy from it in one document. A small file can name or contain its
+// objects so that they are read again and again, so there is a limit for the work.
+type reading struct {
+	*Source
+	scanned  int          // the bytes that were read, again or not, without the data of streams
+	groups   map[int]bool // the object streams that were used
+	grouped  int          // their unpacked size
+	ends     map[int]int  // the sizes of the streams that were searched for their end
+	unpacked int          // the size of the streams that were unpacked; each page starts at 0
+	wasted   int          // the output of filters that was only the input of another one
+}
+
+func newReading(s *Source) *reading {
+	return &reading{Source: s, groups: map[int]bool{}, ends: map[int]int{}}
+}
+
+// scan counts bytes that were read.
+func (s *reading) scan(n int) error {
+	if s.scanned += n; s.scanned > 10*(len(s.data)+s.grouped)+8<<20 {
+		return errors.New("the objects of the file repeat or overlap too much")
+	}
+	return nil
+}
+
 // group is an unpacked object stream.
 type group struct {
 	data  []byte
@@ -66,10 +90,11 @@ func Open(data []byte) (*Source, error) {
 		return nil, errors.New("pdfkern: not a PDF file")
 	}
 	s.data = data[start:]
-	if err := s.readXref(); err != nil {
+	r := newReading(s)
+	if err := r.readXref(); err != nil {
 		return nil, fmt.Errorf("pdfkern: read the PDF: %w", err)
 	}
-	if err := s.readPages(); err != nil {
+	if err := r.readPages(); err != nil {
 		return nil, fmt.Errorf("pdfkern: read the pages: %w", err)
 	}
 	return s, nil
@@ -79,13 +104,13 @@ func Open(data []byte) (*Source, error) {
 func (s *Source) PageCount() int { return len(s.pages) }
 
 // readXref reads the tables of all revisions, the newest first.
-func (s *Source) readXref() error {
+func (s *reading) readXref() error {
 	const marker = "startxref"
 	at := bytes.LastIndex(s.data, []byte(marker))
 	if at < 0 {
 		return errors.New("startxref is missing")
 	}
-	l := &lexer{s.data, at + len(marker)}
+	l := &lexer{data: s.data, pos: at + len(marker)}
 	v, err := l.value(0)
 	if err != nil {
 		return err
@@ -131,8 +156,13 @@ func (s *Source) add(n int, p place) error {
 }
 
 // readSection reads one cross-reference table or stream and returns its trailer.
-func (s *Source) readSection(offset int) (dict, error) {
-	l := &lexer{s.data, offset}
+func (s *reading) readSection(offset int) (trailer dict, err error) {
+	l := &lexer{data: s.data, pos: offset}
+	defer func() {
+		if e := s.scan(l.read(offset)); err == nil {
+			err = e
+		}
+	}()
 	l.skipSpace()
 	if !l.has("xref") {
 		return s.readXrefStream(l.pos)
@@ -194,7 +224,7 @@ func (s *Source) readSection(offset int) (dict, error) {
 	return trailer, nil
 }
 
-func (s *Source) readXrefStream(offset int) (dict, error) {
+func (s *reading) readXrefStream(offset int) (dict, error) {
 	v, _, err := s.objectAt(offset)
 	if err != nil {
 		return nil, err
@@ -264,20 +294,26 @@ func (s *Source) readXrefStream(offset int) (dict, error) {
 }
 
 // objectAt reads "12 0 obj ..." at a byte of the file and returns the value and its number.
-func (s *Source) objectAt(offset int) (any, int, error) {
+func (s *reading) objectAt(offset int) (v any, n int, err error) {
 	if offset < 0 || offset >= len(s.data) {
 		return nil, 0, errors.New("an object is outside the file")
 	}
-	l := &lexer{s.data, offset}
+	l := &lexer{data: s.data, pos: offset}
+	data := 0 // the size of a stream that was not searched
+	defer func() {
+		if e := s.scan(l.read(offset) - data); err == nil {
+			err = e
+		}
+	}()
 	l.skipSpace()
-	n, err := strconv.Atoi(l.word())
+	n, err = strconv.Atoi(l.word())
 	l.skipSpace()
 	l.word()
 	l.skipSpace()
 	if err != nil || !l.has("obj") {
 		return nil, 0, fmt.Errorf("no object at byte %d", offset)
 	}
-	v, err := l.value(0)
+	v, err = l.value(0)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -303,25 +339,34 @@ func (s *Source) objectAt(offset int) (any, int, error) {
 		l.pos += size
 		l.skipSpace()
 		if l.has("endstream") {
+			data = size
 			return stream{d, s.data[begin : begin+size]}, n, nil
 		}
+		l.far = max(l.far, l.pos) // perhaps a long comment
+		l.pos = begin
 	}
-	size := bytes.Index(s.data[begin:], []byte("endstream")) // the length is wrong
-	if size < 0 {
-		return nil, 0, errors.New("a stream does not end")
+	size, found := s.ends[begin] // the length is wrong, or in an object stream
+	if found {
+		data = size
+	} else {
+		if size = bytes.Index(s.data[begin:], []byte("endstream")); size < 0 {
+			return nil, 0, errors.New("a stream does not end")
+		}
+		s.ends[begin] = size
 	}
+	l.pos = begin + size
 	return stream{d, s.data[begin : begin+size]}, n, nil
 }
 
 // length is the length of a stream. It does not use resolve, because the length may refer to the stream itself.
-func (s *Source) length(v any) (int, bool) {
+func (s *reading) length(v any) (int, bool) {
 	if r, ok := v.(srcRef); ok {
 		p, ok := s.xref[r.n]
 		if !ok || p.free || p.in != 0 || p.offset < 0 || p.offset >= len(s.data) {
 			return 0, false
 		}
-		l := &lexer{s.data, p.offset}
-		for range 2 { // the number and the generation
+		l := &lexer{data: s.data[:min(len(s.data), p.offset+100)], pos: p.offset} // an object with a number is short
+		for range 2 {                                                             // the number and the generation
 			l.skipSpace()
 			l.word()
 		}
@@ -338,7 +383,7 @@ func (s *Source) length(v any) (int, bool) {
 }
 
 // unpackDirect is unpack for the streams that tell where the objects are. Their filters must not refer to objects.
-func (s *Source) unpackDirect(st stream) ([]byte, error) {
+func (s *reading) unpackDirect(st stream) ([]byte, error) {
 	var refers func(v any) bool
 	refers = func(v any) bool {
 		switch v := v.(type) {
@@ -362,7 +407,7 @@ func (s *Source) unpackDirect(st stream) ([]byte, error) {
 }
 
 // object reads an object by its number. An object that is not in the file is null.
-func (s *Source) object(n int) (any, error) {
+func (s *reading) object(n int) (any, error) {
 	p, ok := s.xref[n]
 	if !ok || p.free {
 		return nil, nil
@@ -379,19 +424,27 @@ func (s *Source) object(n int) (any, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	g := s.groups[p.in]
+	g := s.Source.groups[p.in]
 	if g == nil {
 		var err error
 		if g, err = s.readGroup(p.in); err != nil {
 			return nil, err
 		}
-		s.groups[p.in] = g
+		s.Source.groups[p.in] = g
+		s.Source.unpacked += len(g.data)
+	}
+	if !s.groups[p.in] {
+		s.groups[p.in] = true
+		s.grouped += len(g.data)
 	}
 	part, ok := g.parts[n]
 	if !ok {
 		return nil, nil
 	}
-	v, err := (&lexer{g.data[:part[1]], part[0]}).value(0)
+	if err := s.scan(part[1] - part[0]); err != nil {
+		return nil, err
+	}
+	v, err := (&lexer{data: g.data[:part[1]], pos: part[0]}).value(0)
 	if err != nil {
 		return nil, fmt.Errorf("object %d: %w", n, err)
 	}
@@ -402,7 +455,7 @@ func (s *Source) object(n int) (any, error) {
 }
 
 // readGroup reads an object stream.
-func (s *Source) readGroup(n int) (*group, error) {
+func (s *reading) readGroup(n int) (*group, error) {
 	p, ok := s.xref[n]
 	if !ok || p.free || p.in != 0 {
 		return nil, fmt.Errorf("object %d is no object stream", n)
@@ -419,7 +472,7 @@ func (s *Source) readGroup(n int) (*group, error) {
 	if g.data, err = s.unpackDirect(st); err != nil {
 		return nil, err
 	}
-	if s.unpacked += len(g.data); s.unpacked > maxUnpacked {
+	if s.Source.unpacked+len(g.data) > maxUnpacked {
 		return nil, errors.New("the object streams are too large")
 	}
 	first, _ := st.dict["First"].(int)
@@ -427,7 +480,7 @@ func (s *Source) readGroup(n int) (*group, error) {
 	if first < 0 || first > len(g.data) {
 		return nil, fmt.Errorf("%w in object stream %d", errSyntax, n)
 	}
-	head := &lexer{g.data[:first], 0}
+	head := &lexer{data: g.data[:first]}
 	starts := []int{len(g.data)}
 	for range count {
 		a, err1 := head.value(0)
@@ -453,7 +506,7 @@ func (s *Source) readGroup(n int) (*group, error) {
 }
 
 // resolve follows references to the value.
-func (s *Source) resolve(v any) (any, error) {
+func (s *reading) resolve(v any) (any, error) {
 	for range 32 {
 		r, ok := v.(srcRef)
 		if !ok {
@@ -468,7 +521,7 @@ func (s *Source) resolve(v any) (any, error) {
 }
 
 // dict is the dictionary v; null is an empty one.
-func (s *Source) dict(v any) (dict, error) {
+func (s *reading) dict(v any) (dict, error) {
 	v, err := s.resolve(v)
 	if err != nil || v == nil {
 		return nil, err
@@ -481,7 +534,7 @@ func (s *Source) dict(v any) (dict, error) {
 }
 
 // list is the array v, or a list of the one value v.
-func (s *Source) list(v any) (array, error) {
+func (s *reading) list(v any) (array, error) {
 	v, err := s.resolve(v)
 	if err != nil || v == nil {
 		return nil, err
@@ -493,7 +546,7 @@ func (s *Source) list(v any) (array, error) {
 }
 
 // readPages collects the pages with what they inherit.
-func (s *Source) readPages() error {
+func (s *reading) readPages() error {
 	root, err := s.dict(s.root)
 	if err != nil {
 		return err
@@ -563,7 +616,7 @@ func (s *Source) readPages() error {
 	return nil
 }
 
-func (s *Source) readPage(node, attrs dict) (sourcePage, error) {
+func (s *reading) readPage(node, attrs dict) (sourcePage, error) {
 	page := sourcePage{contents: node["Contents"], resources: attrs["Resources"], group: node["Group"]}
 	media, err := s.box(attrs["MediaBox"])
 	if err != nil {
@@ -593,7 +646,7 @@ func (s *Source) readPage(node, attrs dict) (sourcePage, error) {
 	return page, nil
 }
 
-func (s *Source) box(v any) (*[4]float64, error) {
+func (s *reading) box(v any) (*[4]float64, error) {
 	list, err := s.list(v)
 	if err != nil || list == nil {
 		return nil, err

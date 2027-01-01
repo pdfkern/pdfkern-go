@@ -22,6 +22,7 @@ type writer struct {
 	plain   bool
 	done    map[any]ref // the fonts, images, ... and objects of a Source that have a number
 	todo    []copyJob
+	reads   map[*Source]*reading
 	err     error
 }
 
@@ -118,11 +119,18 @@ func (w *writer) copy(s *Source, v any) any {
 	return v
 }
 
+func (w *writer) reading(s *Source) *reading {
+	if w.reads[s] == nil {
+		w.reads[s] = newReading(s)
+	}
+	return w.reads[s]
+}
+
 func (w *writer) copyRest() error {
 	for len(w.todo) > 0 && w.err == nil {
 		job := w.todo[len(w.todo)-1]
 		w.todo = w.todo[:len(w.todo)-1]
-		v, err := job.source.object(job.n)
+		v, err := w.reading(job.source).object(job.n)
 		if err != nil {
 			return fmt.Errorf("object %d of the imported file: %w", job.n, err)
 		}
@@ -132,6 +140,9 @@ func (w *writer) copyRest() error {
 				v = nil // a way back to the whole file
 			}
 		case stream:
+			if err := w.reading(job.source).scan(len(o.data)); err != nil { // streams can lie in each other
+				return err
+			}
 			d := w.copy(job.source, o.dict).(dict)
 			w.put(job.to, stream{d, o.data})
 			continue
@@ -209,7 +220,7 @@ func (d *Document) Output(out io.Writer) error {
 	if d.Close(); d.err != nil {
 		return d.err
 	}
-	w := &writer{out: bufio.NewWriterSize(out, 64<<10), plain: d.plain, done: map[any]ref{}}
+	w := &writer{out: bufio.NewWriterSize(out, 64<<10), plain: d.plain, done: map[any]ref{}, reads: map[*Source]*reading{}}
 	info := dict{"CreationDate": str(pdfDate(d.created))}
 	if !d.modified.IsZero() {
 		info["ModDate"] = str(pdfDate(d.modified))

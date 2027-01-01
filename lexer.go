@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // maxDepth is how deep arrays and dictionaries of a file may nest.
@@ -19,7 +20,11 @@ type keyword string
 type lexer struct {
 	data []byte
 	pos  int
+	far  int // the last position before it went back
 }
+
+// read is how much was read from a position on.
+func (l *lexer) read(from int) int { return max(l.pos, l.far) - from }
 
 func isSpace(c byte) bool {
 	return c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f' || c == 0
@@ -106,9 +111,12 @@ func (l *lexer) value(depth int) (any, error) {
 	case "null":
 		return nil, nil
 	}
+	if strings.Trim(w, "+-.0123456789eE") != "" || w[0] >= 'A' { // Go knows more kinds of numbers
+		return keyword(w), nil
+	}
 	n, err := strconv.Atoi(w)
 	if err != nil {
-		if f, err := strconv.ParseFloat(w, 64); err == nil && (w[0] < 'A') {
+		if f, err := strconv.ParseFloat(w, 64); err == nil {
 			return f, nil
 		}
 		return keyword(w), nil
@@ -122,7 +130,7 @@ func (l *lexer) value(depth int) (any, error) {
 				return srcRef{n}, nil
 			}
 		}
-		l.pos = back
+		l.far, l.pos = max(l.far, l.pos), back
 	}
 	return n, nil
 }
@@ -240,7 +248,7 @@ func (l *lexer) literalString() (any, error) {
 				continue
 			}
 		}
-		out = append(out, c)
+		out = append(out, c) // also \r, which should become \n: many programs write bytes this way, and viewers show them
 	}
 	return nil, fmt.Errorf("%w: a string does not end", errSyntax)
 }

@@ -22,7 +22,7 @@ func pack(data []byte) []byte {
 }
 
 // unpack undoes the filters of a stream.
-func (s *Source) unpack(st stream) ([]byte, error) {
+func (s *reading) unpack(st stream) ([]byte, error) {
 	filters, err := s.list(st.dict["Filter"])
 	if err != nil {
 		return nil, err
@@ -30,6 +30,9 @@ func (s *Source) unpack(st stream) ([]byte, error) {
 	params, err := s.list(st.dict["DecodeParms"])
 	if err != nil {
 		return nil, err
+	}
+	if len(filters) > 10 {
+		return nil, errors.New("a stream has too many filters")
 	}
 	data := st.data
 	for i, f := range filters {
@@ -59,6 +62,12 @@ func (s *Source) unpack(st stream) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if s.unpacked += len(data); i+1 < len(filters) { // the next filter may cut it off
+			s.wasted += len(data)
+		}
+		if s.unpacked > maxUnpacked || s.wasted > maxUnpacked {
+			return nil, errors.New("the streams are too large")
+		}
 	}
 	return data, nil
 }
@@ -79,7 +88,7 @@ func inflate(data []byte) ([]byte, error) {
 }
 
 // unpredict undoes the row filters that a Flate stream may have.
-func (s *Source) unpredict(data []byte, parms dict) ([]byte, error) {
+func (s *reading) unpredict(data []byte, parms dict) ([]byte, error) {
 	get := func(key name, standard int) int {
 		if v, err := s.resolve(parms[key]); err == nil {
 			if n, ok := v.(int); ok {

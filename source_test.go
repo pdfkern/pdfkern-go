@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image/color"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -85,6 +86,29 @@ func TestImportStartsWithTheStateOfANewPage(t *testing.T) {
 	img := render(t, output(t, d))
 	wantColor(t, img, 150, 140, color.RGBA{255, 255, 255, 255})
 	wantColor(t, img, 20, 280, color.RGBA{0, 0, 0, 255})
+}
+
+// The same content may come several times, and a template may come from a document with another unit.
+func TestImportRepeatsContentAndConvertsUnits(t *testing.T) {
+	s, err := Open(file(catalog, onePage, "<</Type/Page/Contents[4 0 R 5 0 R 4 0 R]>>", content("1 0 0 1 50 0 cm"), content("1 0 0 rg")+"", "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New("P", "mm", "", "").ImportPage(s, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := New("P", "pt", "", "")
+	d.SetCompression(false)
+	d.AddPageSize(300, 300)
+	d.UseTemplate(p, 0, 0, 0, 0)
+	out := string(output(t, d))
+	if !strings.Contains(out, "1 0 0 1 50 0 cm\n1 0 0 rg\n1 0 0 1 50 0 cm\n") {
+		t.Error("the content is not repeated")
+	}
+	if !strings.Contains(out, "1 0 0 1 0 0 cm /X1 Do") {
+		t.Errorf("the page is in the wrong place: %q", d.page.content)
+	}
 }
 
 func TestImportReadsTheLastRevision(t *testing.T) {
@@ -174,11 +198,19 @@ func TestImportOfAnOwnDocumentKeepsTheTextAndSharesObjects(t *testing.T) {
 	}
 }
 
-func TestOctalEscapesInStrings(t *testing.T) {
-	l := lexer{data: []byte(`(\061\101\377\060\7\18\1234)`)}
-	v, err := l.value(0)
-	if got, _ := v.(str); err != nil || string(got) != "1A\xFF0\x07\x018S4" {
-		t.Errorf("the string is %q, error %v", got, err)
+func TestValuesOfASource(t *testing.T) {
+	for in, want := range map[string]any{
+		`(\061\101\377\060\7\18\1234\400)`: str("1A\xFF0\x07\x018S4\x00"),
+		"(a\r\nb\rc\nd\\\r\ne\\re)":        str("a\r\nb\rc\nde\re"),
+		"+inf":                             keyword("+inf"),
+		"1_0":                              keyword("1_0"),
+		"0x1p2":                            keyword("0x1p2"),
+		"-.5":                              -0.5,
+	} {
+		l := lexer{data: []byte(in)}
+		if got, err := l.value(0); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%q is %#v, want %#v, error %v", in, got, want, err)
+		}
 	}
 }
 

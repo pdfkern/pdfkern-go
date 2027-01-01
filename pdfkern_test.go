@@ -391,11 +391,12 @@ func TestLinksAndBookmarks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, _ := s.dict(s.root)
-	top, _ := s.dict(root["Outlines"])
-	first, _ := s.dict(top["First"])
-	child, _ := s.dict(first["First"])
-	second, _ := s.dict(first["Next"])
+	r := newReading(s)
+	root, _ := r.dict(s.root)
+	top, _ := r.dict(root["Outlines"])
+	first, _ := r.dict(top["First"])
+	child, _ := r.dict(first["First"])
+	second, _ := r.dict(first["Next"])
 	if top["Count"] != 2 || first["Count"] != -1 || !bytes.Equal(child["Title"].(str), textString("Zwölf")) || !bytes.Equal(second["Title"].(str), str("Two")) {
 		t.Errorf("the outline is %v, %v, %v, %v", top, first, child, second)
 	}
@@ -428,6 +429,16 @@ func TestMistakesAreErrors(t *testing.T) {
 		d := New("", "", "", "")
 		if do(d); d.Output(&bytes.Buffer{}) == nil {
 			t.Errorf("%s: no error", label)
+		}
+	}
+}
+
+func TestStandardFontsDrawAQuestionMarkForOthers(t *testing.T) {
+	d := New("", "", "", "")
+	d.SetFont("Helvetica", "", 12)
+	for _, r := range "中\uFFFD\u0081" {
+		if c := d.char(r); c.code != '?' {
+			t.Errorf("%q is drawn as %#x", r, c.code)
 		}
 	}
 }

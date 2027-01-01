@@ -249,7 +249,7 @@ func (f *font) char(r rune) (char, bool) {
 }
 
 // windows1252 are the characters of the bytes 0x80 to 0x9F.
-var windows1252 = []rune("€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ")
+var windows1252 = []rune("€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ")
 
 func winAnsi(r rune) (int, bool) {
 	if r < 0x80 || r >= 0xA0 && r <= 0xFF {

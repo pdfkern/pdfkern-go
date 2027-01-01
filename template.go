@@ -2,6 +2,7 @@ package pdfkern
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 )
@@ -66,10 +67,13 @@ func (d *Document) UseTemplateScaled(t *Template, corner PointType, size SizeTyp
 	d.UseTemplate(t, corner.X, corner.Y, size.Wd, size.Ht)
 }
 
-// Size is the size of the page as a viewer shows it.
-func (t *Template) Size() (width, height float64) {
+// Size is the size of the page as a viewer shows it, in the unit of the document that made the template.
+func (t *Template) Size() (width, height float64) { return t.size(t.k) }
+
+// size is Size for a unit of k points.
+func (t *Template) size(k float64) (width, height float64) {
 	b := t.page.box
-	width, height = (b[2]-b[0])/t.k, (b[3]-b[1])/t.k
+	width, height = (b[2]-b[0])/k, (b[3]-b[1])/k
 	if t.page.rotate%180 != 0 {
 		width, height = height, width
 	}
@@ -121,7 +125,7 @@ func (d *Document) UseTemplate(t *Template, x, y, w, h float64) {
 		d.SetErrorf("pdfkern: the template belongs to another document")
 		return
 	}
-	width, height := t.Size()
+	width, height := t.size(d.k)
 	switch {
 	case w == 0 && h == 0:
 		w, h = width, height
@@ -155,6 +159,8 @@ func (t *Template) write(w *writer) (ref, error) {
 		form["Resources"] = resources
 		return w.addStream(form, t.owner.finish(t.drawn)), nil
 	}
+	source := w.reading(t.source)
+	source.unpacked = 0
 	if t.page.resources != nil {
 		form["Resources"] = w.copy(t.source, t.page.resources)
 	} else {
@@ -163,32 +169,57 @@ func (t *Template) write(w *writer) (ref, error) {
 	if group := w.copy(t.source, t.page.group); group != nil {
 		form["Group"] = group
 	}
-	contents, err := t.source.list(t.page.contents)
+	// Pages can share these, and each has its own copy.
+	if err := source.scan(len(appendValue(nil, form, nil))); err != nil {
+		return 0, err
+	}
+	contents, err := source.list(t.page.contents)
 	if err != nil {
 		return 0, err
 	}
-	var streams []stream
+	streams, order := map[int]stream{}, []int{}
+	read := map[int]any{} // a page may use one stream many times: read it once
 	for _, v := range contents {
-		if v, err = t.source.resolve(v); err != nil {
-			return 0, err
+		n := 0
+		for range 32 {
+			r, ok := v.(srcRef)
+			if !ok {
+				break
+			}
+			n = r.n
+			if _, ok := read[n]; !ok {
+				if read[n], err = source.object(n); err != nil {
+					return 0, err
+				}
+			}
+			v = read[n]
 		}
-		if s, ok := v.(stream); ok {
-			streams = append(streams, s)
+		switch v := v.(type) {
+		case stream:
+			streams[n] = v
+			order = append(order, n)
+		case srcRef:
+			return 0, errors.New("references go in a circle")
 		}
 	}
-	if len(streams) == 1 { // it can stay packed
+	if len(order) == 1 { // it can stay packed
+		s := streams[order[0]]
 		for _, key := range []name{"Filter", "DecodeParms"} {
-			if v := streams[0].dict[key]; v != nil {
+			if v := s.dict[key]; v != nil {
 				form[key] = w.copy(t.source, v)
 			}
 		}
-		return w.addPacked(form, streams[0].data), nil
+		return w.addPacked(form, s.data), nil
 	}
 	var all bytes.Buffer
-	for _, s := range streams {
-		data, err := t.source.unpack(s)
-		if err != nil {
-			return 0, err
+	unpacked := map[int][]byte{}
+	for _, n := range order {
+		data, ok := unpacked[n]
+		if !ok {
+			if data, err = source.unpack(streams[n]); err != nil {
+				return 0, err
+			}
+			unpacked[n] = data
 		}
 		if all.Len()+len(data) > maxUnpacked {
 			return 0, fmt.Errorf("the content of a page is too large")
