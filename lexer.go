@@ -229,7 +229,7 @@ func (l *lexer) literalString() (any, error) {
 				c -= '0'
 				for range 2 {
 					if l.pos < len(l.data) && l.data[l.pos] >= '0' && l.data[l.pos] <= '7' {
-						c = c<<3 | l.data[l.pos] - '0'
+						c = c<<3 | (l.data[l.pos] - '0')
 						l.pos++
 					}
 				}

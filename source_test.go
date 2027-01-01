@@ -174,6 +174,14 @@ func TestImportOfAnOwnDocumentKeepsTheTextAndSharesObjects(t *testing.T) {
 	}
 }
 
+func TestOctalEscapesInStrings(t *testing.T) {
+	l := lexer{data: []byte(`(\061\101\377\060\7\18\1234)`)}
+	v, err := l.value(0)
+	if got, _ := v.(str); err != nil || string(got) != "1A\xFF0\x07\x018S4" {
+		t.Errorf("the string is %q, error %v", got, err)
+	}
+}
+
 func TestADamagedFileIsAnError(t *testing.T) {
 	good := file(catalog, onePage, "<</Type/Page/Contents 4 0 R>>", content(redBox))
 	for label, data := range map[string][]byte{
