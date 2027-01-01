@@ -191,7 +191,7 @@ func TestHostileInputStaysSmall(t *testing.T) {
 		runtime.ReadMemStats(&after)
 		most := uint64(200)
 		if label == "output that is cut off" || label == "output for many pages" || label == "one large parameter" { // up to the limit for one page or document
-			most = 1500
+			most = 2500 // with the race detector; without a limit it is more than that
 		}
 		if used, took := (after.TotalAlloc-before.TotalAlloc)>>20, time.Since(start); used > most || took > time.Minute {
 			t.Errorf("%s: %d MB in %v", label, used, took)
