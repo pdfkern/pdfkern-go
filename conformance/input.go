@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/ascii85"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -80,6 +81,28 @@ func writeImages(save func(string, []byte)) {
 		}
 	}
 	save("gray-alpha.png", rawPNG(w, h, 8, 4, 0, nil, ga))
+	var full, hole []byte // opaque with each filter, and the same with one pixel that is not
+	for y := range byte(10) {
+		for _, rows := range []*[]byte{&full, &hole} {
+			*rows = append(*rows, y%5)
+			for x := range byte(8) {
+				a := byte(0) // what each filter leaves of 255
+				switch {
+				case y == 0 || y%5 == 0 || y%5 == 1 && x == 0:
+					a = 255
+				case y%5 == 3 && x == 0:
+					a = 128
+				}
+				if rows == &hole && y == 9 && x == 7 {
+					a = 200
+				}
+				*rows = append(*rows, x*9, y*7, 30, a)
+			}
+		}
+	}
+	save("opaque-filters.png", rawPNG(8, 10, 8, 6, 0, nil, full))
+	save("hole-filters.png", rawPNG(8, 10, 8, 6, 0, nil, hole))
+	save("bad-filter.png", rawPNG(1, 2, 8, 6, 0, nil, []byte{0, 1, 2, 3, 4, 5, 1, 2, 3, 4}))
 	save("gray1.png", rawPNG(w, h, 1, 0, 0, nil, g1))
 	save("gray2-trns.png", rawPNG(w, h, 2, 0, 0, []byte{0, 2}, g2))
 	c := rgb.NRGBAAt(2, 2)
@@ -155,6 +178,14 @@ func file(objects ...string) []byte {
 	return fmt.Appendf(b, "trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n", len(at)+1, start)
 }
 
+// ascii85Stream has a line break in the data, and "z" for four zero bytes that start a group.
+func ascii85Stream(filter, s string) string {
+	data := make([]byte, ascii85.MaxEncodedLen(len(s)))
+	data = data[:ascii85.Encode(data, []byte(s))]
+	text := string(data[:7]) + "\n" + string(data[7:]) + "~>"
+	return fmt.Sprintf("<</Filter%s/Length %d>>\nstream\n%s\nendstream", filter, len(text), text)
+}
+
 func content(s string) string { return fmt.Sprintf("<</Length %d>>\nstream\n%s\nendstream", len(s), s) }
 
 const (
@@ -181,6 +212,7 @@ func sources() map[string][]byte {
 		"object-stream":  objectStream(),
 		"two-contents":   file(catalog, onePage, "<</Type/Page/Contents[4 0 R 5 0 R]>>", content("1 0 0 rg 0 0"), content(" 300 300 re f")),
 		"repeated":       file(catalog, onePage, "<</Type/Page/Contents[4 0 R 5 0 R 4 0 R 6 0 R]>>", content("1 0 0 1 50 0 cm"), content(redBox), "<<>>"),
+		"ascii85":        file(catalog, onePage, "<</Type/Page/Contents[4 0 R 5 0 R]>>", ascii85Stream("/ASCII85Decode", "1 0 0 rg\x00\x00\x00\x00 0 0 90 90 re f"), ascii85Stream("/A85", "0 1 0 rg 9 9 9 9 re f")),
 		"small-numbers":  file(catalog, "<</Kids[3 0 R]/MediaBox[0 0 300.123456789 300]>>", "<</Type/Page/Contents 4 0 R/Resources<</XObject<</A 5 0 R>>>>>>", content("/A Do"), "<</Subtype/Form/BBox[0 0 90000000 90000000]/Matrix[0.000004 0 0 -.000004 +0 4.]/Length 35>>\nstream\n1 0 0 rg 0 0 90000000 90000000 re f \nendstream"),
 		"strings-and-more": file(catalog, onePage, "<</Type/Page/Contents 4 0 R/Resources<</Properties<</A 5 0 R/B#20b 6 0 R>>>>/UserUnit 2>>", content(redBox), `<</A(a\(b\)\n\101\7\061\377\060 (nested) \
 x`+"one\r\ntwo\rthree"+`)/B<48 65 6C6>/C true/D null/E[1 -2 3.50 .5 /N#41me]/F 4 0 R/G 3 0 R>>`, "[5 0 R 6 0 R 99 0 R % a comment\n/x]"),

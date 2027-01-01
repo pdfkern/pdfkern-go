@@ -180,18 +180,20 @@ func cases() (list []testCase) {
 		set("t", "CreateTemplate", do(l{"UseTemplate", v("in"), 10, 10, 0, 0}, l{"Text", 10, 50, "Stamp of {nb}"}, l{"SetMargins", 100, 100, 100})), page, m{"on": "in", "check": true, "call": l{"Size"}}, l{"UseTemplate", v("t"), 0, 0, 0, 0}, l{"UseTemplate", v("in"), 9, 9, 30, 0}, l{"UseTemplateScaled", v("in"), l{100, 10}, l{40, 50}}, l{"Rect", 100, 100, 10, 10, "F"}, get("GetMargins"), page, l{"SetAlpha", 0.25, ""}, l{"UseTemplate", v("t"), 0, 0, 0, 50})
 
 	// Images.
-	for _, name := range []string{"rgb.png", "rgba.png", "rgba16.png", "gray.png", "gray16.png", "rgb16.png", "palette-holes.png", "palette.png", "gray-alpha.png", "gray1.png", "gray2-trns.png", "rgb-trns.png", "interlaced.png", "rgb.jpg", "gray.jpg", "holes.gif", "solid.gif",
-		"cut.png", "short.png", "wide.png", "cut.jpg", "good.pdf", "nothing.png"} {
+	for _, name := range []string{"rgb.png", "rgba.png", "rgba16.png", "gray.png", "gray16.png", "rgb16.png", "palette-holes.png", "palette.png", "gray-alpha.png", "opaque-filters.png", "hole-filters.png", "gray1.png", "gray2-trns.png", "rgb-trns.png", "interlaced.png", "rgb.jpg", "gray.jpg", "holes.gif", "solid.gif",
+		"cut.png", "short.png", "wide.png", "bad-filter.png", "cut.jpg", "good.pdf", "nothing.png"} {
 		c := testCase{Name: "image-" + strings.ReplaceAll(name, ".", "-"), New: l{"P", "mm", "A4"}, Steps: l{page, set("i", "RegisterImage", m{"path": name}, "")}}
-		if _, bad := map[string]int{"cut.png": 1, "short.png": 1, "wide.png": 1, "cut.jpg": 1, "good.pdf": 1, "nothing.png": 1}[name]; !bad {
+		if _, bad := map[string]int{"cut.png": 1, "short.png": 1, "wide.png": 1, "bad-filter.png": 1, "cut.jpg": 1, "good.pdf": 1, "nothing.png": 1}[name]; !bad {
 			c.Steps = append(c.Steps, m{"on": "i", "check": true, "call": l{"Extent"}}, l{"Image", m{"path": name}, 10, 10, 0, 0, false, "", 0, ""})
 		}
 		list = append(list, c)
 	}
 	add("images", page, l{"RegisterImageReader", "x", "png", m{"file": "rgba.png"}}, l{"Image", "x", 10, 10, 30, 0, false, "", 0, "https://a.b"}, l{"Image", m{"path": "rgba.png"}, -1, 10, 0, 30, true, "", 0, ""}, get("GetY"), l{"ImageOptions", "x", -5, 10, 20, 30, false, m{"AllowNegativePosition": true}, 0, ""}, l{"Image", "x", 10, 0, 0, 270, true, "", 0, ""}, get("GetY"), get("PageNo"))
 
+	add("image-dpi", page, l{"Image", m{"path": "rgba.png"}, 10, 10, -144, 0, false, "", 0, ""}, l{"Image", m{"path": "rgba.png"}, 10, 50, 0, -50, false, "", 0, ""}, l{"Image", m{"path": "rgba.png"}, 10, 90, -96, -30, true, "", 0, ""}, get("GetY"), l{"Image", m{"path": "rgba.png"}, 10, 120, -96, 7, false, "", 0, ""})
+
 	// Existing files.
-	for _, name := range []string{"good", "object-stream", "two-contents", "repeated", "small-numbers", "strings-and-more", "turned0", "turned90", "turned180", "turned270", "turned-90", "turned450", "edited"} {
+	for _, name := range []string{"good", "object-stream", "two-contents", "repeated", "ascii85", "small-numbers", "strings-and-more", "turned0", "turned90", "turned180", "turned270", "turned-90", "turned450", "edited"} {
 		add("import-"+name, set("s", "Open", m{"file": name + ".pdf"}), m{"on": "s", "check": true, "call": l{"PageCount"}}, set("p", "ImportPage", v("s"), 1), m{"on": "p", "check": true, "call": l{"Size"}}, page, l{"UseTemplate", v("p"), 10, 20, 0, 0}, l{"SetFillColor", 1, 2, 3}, l{"SetLineWidth", 4}, l{"UseTemplate", v("p"), 10, 120, 30, 0}, page, l{"UseTemplate", v("p"), 0, 0, 50, 90})
 	}
 	with("import-own", dejavu, set("s", "Open", m{"file": "own.pdf"}), set("a", "ImportPage", v("s"), 1), set("b", "ImportPage", v("s"), 2), set("c", "ImportPageFromFile", m{"path": "own.pdf"}, 1), page, l{"Text", 5, 5, "own"}, l{"UseTemplate", v("b"), 0, 0, 0, 0}, l{"UseTemplate", v("a"), 0, 0, 70, 0}, l{"UseTemplate", v("c"), 90, 0, 70, 0})
