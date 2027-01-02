@@ -2,6 +2,7 @@ package pdfkern
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,6 +41,15 @@ func TestAnErrorKeepsTheOldFile(t *testing.T) {
 		t.Errorf("%q, %v", b, err)
 	}
 	wantFiles(t, dir, 1)
+}
+
+func TestOnlyAnUnsupportedSyncIsIgnored(t *testing.T) {
+	if err := ignoreUnsupported(&os.PathError{Op: "sync", Path: "x", Err: errors.ErrUnsupported}); err != nil {
+		t.Error(err)
+	}
+	if ignoreUnsupported(io.ErrShortWrite) == nil {
+		t.Error("an error of the disk is lost")
+	}
 }
 
 func TestSaveOverAFile(t *testing.T) {
