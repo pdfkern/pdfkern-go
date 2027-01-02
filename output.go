@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"time"
 )
 
@@ -209,8 +208,9 @@ func (d *Document) OutputAndClose(out io.WriteCloser) error {
 
 // OutputFileAndClose writes the document to a file. The document goes into a temporary file in the same folder, which
 // then takes the name, so that after an error a file that was there before stays as it is. The new file has the
-// permissions of the old one, but its owner is the user of the program, and other hard links keep the old content.
-// A target that is not a regular file, and a file in a folder where no file can be made, is written directly.
+// permissions of the old one, but not its owner and group, and other hard links keep the old content. A target that is
+// not a regular file, and a file in a folder where no file can be made, is written directly. Saving fails, and keeps the
+// old file, for a file of another user in a sticky folder and for a file that is a mount point of its own.
 func (d *Document) OutputFileAndClose(path string) error {
 	if d.Close(); d.err != nil {
 		return d.err
@@ -223,13 +223,28 @@ func (d *Document) OutputFileAndClose(path string) error {
 		return errors.Join(d.Output(f), f.Close())
 	}
 	defer os.Remove(f.Name()) // nothing to remove after the rename
-	if err := errors.Join(d.Output(f), f.Close()); err != nil {
+	err = d.Output(f)
+	if err == nil {
+		// Without this a power cut after the rename can leave an empty file.
+		if serr := ignoreUnsupported(f.Sync()); serr != nil {
+			err = fmt.Errorf("pdfkern: %w", serr)
+		}
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	if err := os.Rename(f.Name(), to); err != nil {
 		return fmt.Errorf("pdfkern: %w", err)
 	}
 	return nil
+}
+
+// ignoreUnsupported drops the error of a file system that cannot do what was asked, such as a sync on some network shares.
+func ignoreUnsupported(err error) error {
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil
+	}
+	return err
 }
 
 // createOutput opens the file that OutputFileAndClose writes. When that is a temporary file, to is the name that it
@@ -265,7 +280,7 @@ func createOutput(path string) (f *os.File, to string, err error) {
 		// Only these errors allow to write the old file itself: after another one, such as a full disk, it must stay.
 		// /dev/fd on macOS gives "not exist".
 		if !exists || !(errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) ||
-			errors.Is(err, syscall.EROFS)) {
+			readOnlyFS(err)) {
 			if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
 				pe.Path = path
 			}
