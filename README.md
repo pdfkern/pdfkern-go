@@ -16,6 +16,11 @@ pdf.Cell(0, 10, "Grüße, Привет")
 err := pdf.OutputFileAndClose("hello.pdf") // also has every error from before
 ```
 
+`OutputFileAndClose` writes a temporary file and then renames it, so that after an error a file that was there before stays as it
+is. The new file keeps its permissions, but its owner is the user of the program, and other hard links keep the old
+content. A file in a folder where no file can be made is written directly, and an error can destroy it. On Windows,
+which is not tested, a file that another program holds open may not be replaced.
+
 ## Fill in an existing PDF
 
 ```go

@@ -3,13 +3,17 @@ package pdfkern
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 )
 
@@ -203,16 +207,73 @@ func (d *Document) OutputAndClose(out io.WriteCloser) error {
 	return errors.Join(d.Output(out), out.Close())
 }
 
-// OutputFileAndClose writes the document to a file.
+// OutputFileAndClose writes the document to a file. The document goes into a temporary file in the same folder, which
+// then takes the name, so that after an error a file that was there before stays as it is. The new file has the
+// permissions of the old one, but its owner is the user of the program, and other hard links keep the old content.
+// A target that is not a regular file, and a file in a folder where no file can be made, is written directly.
 func (d *Document) OutputFileAndClose(path string) error {
 	if d.Close(); d.err != nil {
 		return d.err
 	}
-	f, err := os.Create(path)
+	f, to, err := createOutput(path)
 	if err != nil {
 		return fmt.Errorf("pdfkern: %w", err)
 	}
-	return errors.Join(d.Output(f), f.Close())
+	if to == "" {
+		return errors.Join(d.Output(f), f.Close())
+	}
+	defer os.Remove(f.Name()) // nothing to remove after the rename
+	if err := errors.Join(d.Output(f), f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), to); err != nil {
+		return fmt.Errorf("pdfkern: %w", err)
+	}
+	return nil
+}
+
+// createOutput opens the file that OutputFileAndClose writes. When that is a temporary file, to is the name that it
+// gets at the end; else to is empty and path itself is open.
+func createOutput(path string) (f *os.File, to string, err error) {
+	mode, exists := os.FileMode(0o666), false
+	old, err := os.Stat(path)
+	switch {
+	case err == nil && old.Mode().IsRegular():
+		probe, err := os.OpenFile(path, os.O_WRONLY, 0) // a file that may not be written is not replaced
+		if err != nil {
+			return nil, "", err
+		}
+		probe.Close()
+		mode, exists = old.Mode().Perm(), true
+		if to, err = filepath.EvalSymlinks(path); err != nil {
+			to = ""
+		}
+	case errors.Is(err, fs.ErrNotExist) && path != "":
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) { // not a link to a file that is not there
+			to = path
+		}
+	}
+	if to != "" {
+		dir, _ := filepath.Split(to) // filepath.Dir would change the meaning of "link/.."
+		f, err = os.OpenFile(dir+".pdfkern-"+rand.Text(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if err == nil {
+			if exists {
+				_ = f.Chmod(mode) // the umask took bits away; a file system without permissions refuses
+			}
+			return f, to, nil
+		}
+		// Only these errors allow to write the old file itself: after another one, such as a full disk, it must stay.
+		// /dev/fd on macOS gives "not exist".
+		if !exists || !(errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) ||
+			errors.Is(err, syscall.EROFS)) {
+			if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+				pe.Path = path
+			}
+			return nil, "", err
+		}
+	}
+	f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666) // os.Create also asks to read
+	return f, "", err
 }
 
 // Output writes the document and returns its first error. No page can be added afterwards.
